@@ -137,13 +137,68 @@
   border-right: 1px solid #333;
 }
 
+.editors.editor-pane-split > #editor.active-pane {
+  box-shadow: inset 0 1px 0 #007acc;
+}
+
 .split-editor-shell {
+  display: grid;
+  grid-template-rows: 35px minmax(0, 1fr);
   width: 50%;
   height: 100%;
   min-width: 0;
   flex: 1 1 50%;
   overflow: hidden;
   background: #1e1e1e;
+}
+
+.split-tabbar {
+  display: flex;
+  min-width: 0;
+  overflow: hidden;
+  background: #2d2d2d;
+}
+
+.split-tab {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  padding: 0 9px;
+  border-top: 1px solid transparent;
+  color: #a8a8a8;
+  background: #2d2d2d;
+  cursor: pointer;
+}
+
+.split-tab.active {
+  border-top-color: #007acc;
+  color: #fff;
+  background: #1e1e1e;
+}
+
+.split-tab-placeholder {
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  color: #8c8c8c;
+  font-size: 12px;
+}
+
+.split-editor-shell > .split-editor {
+  min-height: 0;
+}
+
+.workspace-collapsed .tree {
+  display: none;
+}
+
+.workspace-collapsed .sidebar-sections {
+  top: 57px;
+  bottom: auto;
+  border-top: 0;
+  border-bottom: 1px solid #333;
 }
 
 .split-editor {
@@ -154,6 +209,10 @@
 }
 
 .split-editor-shell:has(.monaco-editor.focused) {
+  box-shadow: inset 0 1px 0 #007acc;
+}
+
+.split-editor-shell:has(.split-editor.active-pane) {
   box-shadow: inset 0 1px 0 #007acc;
 }
 

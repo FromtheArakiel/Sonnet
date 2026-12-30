@@ -115,8 +115,10 @@ func Launch(executable, workspace, address, shell string, paths Paths) (State, e
 		"serve",
 		"--state", paths.State,
 		"--addr", address,
-		"--workspace", workspace,
 	)
+	if workspace != "" {
+		cmd.Args = append(cmd.Args, "--workspace", workspace)
+	}
 	if shell != "" {
 		cmd.Args = append(cmd.Args, "--shell", shell)
 	}

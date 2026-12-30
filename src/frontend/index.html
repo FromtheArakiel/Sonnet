@@ -81,7 +81,7 @@
                 <button class="codicon codicon-collapse-all" type="button" title="折叠文件夹" data-unsupported="折叠所有文件夹"></button>
               </div>
             </div>
-            <button class="section-title" type="button" aria-expanded="true">
+            <button id="workspace-section-toggle" class="section-title" type="button" aria-expanded="true">
               <span class="codicon codicon-chevron-down"></span>
               <span id="workspace-caption">工作区</span>
               <span class="section-actions codicon codicon-more" data-unsupported="工作区视图操作"></span>
@@ -195,6 +195,7 @@
               <div id="diff-editor" class="diff-editor"></div>
             </div>
             <div id="split-editor-shell" class="split-editor-shell" hidden>
+              <div id="split-tabbar" class="split-tabbar"></div>
               <div id="split-editor" class="split-editor"></div>
             </div>
             <div id="external-notice" class="external-notice" hidden role="alert">

@@ -39,6 +39,11 @@ const expression = `(async () => {
     document.querySelector(".welcome-tab img")?.getAttribute("src") === "/favicon.svg";
   report.layoutSashes = Boolean(document.querySelector("#sidebar-resizer")) &&
     Boolean(document.querySelector("#panel-resizer"));
+  document.querySelector("#workspace-section-toggle").click();
+  report.workspaceCollapsed =
+    document.querySelector("#tree").hidden &&
+    document.querySelector("#workspace-section-toggle").getAttribute("aria-expanded") === "false";
+  document.querySelector("#workspace-section-toggle").click();
   document.querySelector('.menubar [data-menu="file"]').click();
   report.menu = !document.querySelector("#menubar-popover").hidden &&
     document.querySelectorAll("#menubar-popover button").length >= 8;
@@ -95,6 +100,12 @@ const expression = `(async () => {
     !document.querySelector("#split-editor-shell").hidden &&
     document.querySelectorAll(".editors .monaco-editor").length >= 2
   );
+  const goSumRow = [...document.querySelectorAll(".tree-row")].find((row) => row.dataset.path === "go.sum");
+  goSumRow?.click();
+  report.splitDifferentFiles = await waitFor(() =>
+    document.querySelector(".tab.active .tab-name")?.textContent === "go.mod" &&
+    document.querySelector(".split-tab.active .tab-name")?.textContent === "go.sum"
+  );
 
   document.querySelector('.menubar [data-menu="terminal"]').click();
   await waitFor(() => !document.querySelector("#menubar-popover").hidden);
@@ -105,6 +116,15 @@ const expression = `(async () => {
     Boolean(document.querySelector(".terminal-instance .xterm"))
   );
   report.profileSelectRemoved = !document.querySelector("#terminal-shell-select");
+
+  document.querySelector('.menubar [data-menu="help"]').click();
+  await waitFor(() => !document.querySelector("#menubar-popover").hidden);
+  document.querySelector('#menubar-popover [data-command="help.welcome"]').click();
+  report.welcomeCommand = await waitFor(() =>
+    Boolean(document.querySelector(".welcome-tab.active")) &&
+    !document.querySelector("#welcome").hidden &&
+    document.querySelector("#editor").hidden
+  );
   return JSON.stringify(report);
 })()`;
 const result = await call("Runtime.evaluate", {

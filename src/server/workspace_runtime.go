@@ -54,6 +54,14 @@ func (s *Server) watchLoop(ctx context.Context, initial *filewatch.Watcher, init
 		if watcher == nil {
 			var err error
 			runtime = s.currentRuntime()
+			if runtime.workspace == nil {
+				select {
+				case <-ctx.Done():
+					return
+				case <-s.switchWatch:
+					continue
+				}
+			}
 			watcher, err = filewatch.New(runtime.workspace.Root(), runtime.ignore.Ignore)
 			if err != nil {
 				log.Printf("restart file watcher: %v", err)
@@ -109,7 +117,12 @@ func (s *Server) openWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !filepath.IsAbs(selected) {
-		selected = filepath.Join(s.currentRuntime().workspace.Root(), selected)
+		current := s.currentRuntime().workspace
+		if current == nil {
+			writeError(w, http.StatusBadRequest, "enter an absolute path when no folder is open")
+			return
+		}
+		selected = filepath.Join(current.Root(), selected)
 	}
 	absolute, err := filepath.Abs(selected)
 	if err != nil {

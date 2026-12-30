@@ -14,6 +14,14 @@ import (
 	"sonnet/src/workspace"
 )
 
+func requireWorkspace(w http.ResponseWriter, runtime *workspaceRuntime) bool {
+	if runtime.workspace == nil {
+		writeError(w, http.StatusConflict, "no folder or workspace is open")
+		return false
+	}
+	return true
+}
+
 func (s *Server) updateEditorSession(w http.ResponseWriter, r *http.Request) {
 	runtime := s.currentRuntime()
 	var input editorsession.Update
@@ -22,6 +30,13 @@ func (s *Server) updateEditorSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tabs := make([]string, 0, len(input.Tabs))
+	if runtime.workspace == nil {
+		input.Tabs = nil
+		input.Active = ""
+		input.Settings.ComparePath = ""
+		input.Settings.EditorSplit = false
+		input.Settings.SecondaryPath = ""
+	}
 	for _, candidate := range input.Tabs {
 		isFile, err := runtime.workspace.IsFile(candidate)
 		if err == nil && isFile {
@@ -58,6 +73,9 @@ func (s *Server) updateEditorSession(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) tree(w http.ResponseWriter, r *http.Request) {
 	runtime := s.currentRuntime()
+	if !requireWorkspace(w, runtime) {
+		return
+	}
 	relative := r.URL.Query().Get("path")
 	entries, err := runtime.workspace.List(relative)
 	if err != nil {
@@ -69,6 +87,9 @@ func (s *Server) tree(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) quickOpen(w http.ResponseWriter, r *http.Request) {
 	runtime := s.currentRuntime()
+	if !requireWorkspace(w, runtime) {
+		return
+	}
 	limit := 50
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		if _, err := fmt.Sscan(raw, &limit); err != nil {
@@ -84,6 +105,9 @@ func (s *Server) quickOpen(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	runtime := s.currentRuntime()
+	if !requireWorkspace(w, runtime) {
+		return
+	}
 	var options fileindex.SearchOptions
 	if err := decodeJSON(w, r, &options); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -116,6 +140,9 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) readFile(w http.ResponseWriter, r *http.Request) {
 	runtime := s.currentRuntime()
+	if !requireWorkspace(w, runtime) {
+		return
+	}
 	document, err := runtime.workspace.Read(r.URL.Query().Get("path"))
 	if err != nil {
 		s.workspaceError(w, err)
@@ -126,6 +153,9 @@ func (s *Server) readFile(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) writeFile(w http.ResponseWriter, r *http.Request) {
 	runtime := s.currentRuntime()
+	if !requireWorkspace(w, runtime) {
+		return
+	}
 	var input struct {
 		Path       string `json:"path"`
 		Content    string `json:"content"`
@@ -159,6 +189,9 @@ func (s *Server) writeFile(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) fileMetadata(w http.ResponseWriter, r *http.Request) {
 	runtime := s.currentRuntime()
+	if !requireWorkspace(w, runtime) {
+		return
+	}
 	metadata, err := runtime.workspace.Stat(r.URL.Query().Get("path"))
 	if err != nil {
 		s.workspaceError(w, err)
@@ -174,6 +207,9 @@ func (s *Server) image(w http.ResponseWriter, r *http.Request) {
 	}
 	relative := r.URL.Query().Get("path")
 	runtime := s.currentRuntime()
+	if !requireWorkspace(w, runtime) {
+		return
+	}
 	contentType := imageContentType(strings.ToLower(filepath.Ext(relative)))
 	if contentType == "" {
 		writeError(w, http.StatusUnsupportedMediaType, "only local image assets are served")
@@ -215,6 +251,9 @@ func imageContentType(extension string) string {
 
 func (s *Server) mkdir(w http.ResponseWriter, r *http.Request) {
 	runtime := s.currentRuntime()
+	if !requireWorkspace(w, runtime) {
+		return
+	}
 	var input struct {
 		Path string `json:"path"`
 	}
@@ -231,6 +270,9 @@ func (s *Server) mkdir(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) delete(w http.ResponseWriter, r *http.Request) {
 	runtime := s.currentRuntime()
+	if !requireWorkspace(w, runtime) {
+		return
+	}
 	relative := r.URL.Query().Get("path")
 	if err := runtime.workspace.Delete(relative); err != nil {
 		s.workspaceError(w, err)
@@ -246,6 +288,9 @@ func (s *Server) delete(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) move(w http.ResponseWriter, r *http.Request) {
 	runtime := s.currentRuntime()
+	if !requireWorkspace(w, runtime) {
+		return
+	}
 	var input struct {
 		From      string `json:"from"`
 		To        string `json:"to"`

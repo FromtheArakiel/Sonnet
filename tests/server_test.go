@@ -180,6 +180,44 @@ func TestOpenLocalFileAndFolderAtRuntime(t *testing.T) {
 	}
 }
 
+func TestServerCanStartWithoutWorkspaceAndOpenOneLater(t *testing.T) {
+	app, err := serverpkg.New(serverpkg.Config{
+		Workspace: nil,
+		Token:     "secret",
+		Version:   "test",
+		StateDir:  t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := performJSON(t, app, http.MethodGet, "/api/session", nil)
+	var session struct {
+		Workspace string `json:"workspace"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &session); err != nil {
+		t.Fatal(err)
+	}
+	if session.Workspace != "" {
+		t.Fatalf("initial workspace = %q, want empty", session.Workspace)
+	}
+	response = performJSON(t, app, http.MethodGet, "/api/workspace/tree?path=", nil)
+	if response.Code != http.StatusConflict {
+		t.Fatalf("tree without workspace status = %d", response.Code)
+	}
+
+	folder := t.TempDir()
+	response = performJSON(t, app, http.MethodPost, "/api/workspace/open", map[string]any{
+		"path": folder,
+	})
+	if response.Code != http.StatusOK {
+		t.Fatalf("open folder status = %d: %s", response.Code, response.Body.String())
+	}
+	response = performJSON(t, app, http.MethodGet, "/api/workspace/tree?path=", nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("tree after open status = %d: %s", response.Code, response.Body.String())
+	}
+}
+
 func TestServeStopsWhileEventStreamIsOpen(t *testing.T) {
 	root := t.TempDir()
 	workspace, err := workspacepkg.Open(root)

@@ -59,7 +59,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 func start(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("start", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	selectedWorkspace := flags.String("workspace", ".", "folder to open")
+	selectedWorkspace := flags.String("workspace", "", "folder to open; omit to start without a workspace")
 	address := flags.String("addr", daemon.DefaultAddress, "loopback listen address")
 	noOpen := flags.Bool("no-open", false, "do not open the browser")
 	shell := flags.String("shell", os.Getenv("SONNET_SHELL"), "shell executable for terminals")
@@ -70,14 +70,18 @@ func start(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
-	absoluteWorkspace, err := filepath.Abs(*selectedWorkspace)
-	if err != nil {
-		fmt.Fprintf(stderr, "resolve workspace: %v\n", err)
-		return 1
-	}
-	if _, err := workspace.Open(absoluteWorkspace); err != nil {
-		fmt.Fprintln(stderr, err)
-		return 1
+	absoluteWorkspace := ""
+	if *selectedWorkspace != "" {
+		var err error
+		absoluteWorkspace, err = filepath.Abs(*selectedWorkspace)
+		if err != nil {
+			fmt.Fprintf(stderr, "resolve workspace: %v\n", err)
+			return 1
+		}
+		if _, err := workspace.Open(absoluteWorkspace); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
 	}
 	paths, err := daemon.ResolvePaths()
 	if err != nil {
@@ -98,7 +102,10 @@ func start(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Sonnet started at %s\nWorkspace: %s\n", state.URL, state.Workspace)
+	fmt.Fprintf(stdout, "Sonnet started at %s\n", state.URL)
+	if state.Workspace != "" {
+		fmt.Fprintf(stdout, "Workspace: %s\n", state.Workspace)
+	}
 	if !*noOpen {
 		if err := openBrowser(state.URL); err != nil {
 			fmt.Fprintf(stderr, "started, but could not open the browser: %v\n", err)
@@ -152,8 +159,11 @@ func status(stdout io.Writer) int {
 		fmt.Fprintf(stdout, "Sonnet state is stale (pid %d).\n", state.PID)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Sonnet %s is running at %s (pid %d)\nWorkspace: %s\n",
-		health.Version, state.URL, health.PID, state.Workspace)
+	fmt.Fprintf(stdout, "Sonnet %s is running at %s (pid %d)\n",
+		health.Version, state.URL, health.PID)
+	if state.Workspace != "" {
+		fmt.Fprintf(stdout, "Workspace: %s\n", state.Workspace)
+	}
 	return 0
 }
 
@@ -162,7 +172,7 @@ func serve(args []string, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	statePath := flags.String("state", "", "private daemon state path")
 	address := flags.String("addr", daemon.DefaultAddress, "listen address")
-	root := flags.String("workspace", ".", "workspace root")
+	root := flags.String("workspace", "", "workspace root")
 	shell := flags.String("shell", os.Getenv("SONNET_SHELL"), "shell executable for terminals")
 	if err := flags.Parse(args); err != nil {
 		return 2
@@ -176,10 +186,14 @@ func serve(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
-	ws, err := workspace.Open(*root)
-	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 1
+	var ws *workspace.Workspace
+	if *root != "" {
+		var err error
+		ws, err = workspace.Open(*root)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
 	}
 	if *statePath == "" {
 		fmt.Fprintln(stderr, "--state is required")

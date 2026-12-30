@@ -1,4 +1,5 @@
 const port = process.argv[2] || "9223";
+const initialWorkspace = process.argv[3] || "";
 const pages = await fetch(`http://127.0.0.1:${port}/json`).then((response) => response.json());
 const page = pages.find((entry) => entry.type === "page" && entry.url.startsWith("http://127.0.0.1"));
 if (!page) {
@@ -34,7 +35,7 @@ const expression = `(async () => {
     }
     return false;
   };
-  const original = document.querySelector("#welcome-workspace-path").textContent;
+  const original = ${JSON.stringify(initialWorkspace)} || document.querySelector("#welcome-workspace-path").textContent;
   const separator = original.includes("\\\\") ? "\\\\" : "/";
   const runFileCommand = async (command, path) => {
     document.querySelector('.menubar [data-menu="file"]').click();

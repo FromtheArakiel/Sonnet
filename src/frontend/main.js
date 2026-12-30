@@ -111,7 +111,9 @@ const elements = {
   toastRegion: requiredElement("#toast-region"),
   splitEditorButton: requiredButton("#split-editor-button"),
   splitEditorShell: requiredElement("#split-editor-shell"),
+  splitTabbar: requiredElement("#split-tabbar"),
   splitEditor: requiredElement("#split-editor"),
+  workspaceSectionToggle: requiredButton("#workspace-section-toggle"),
   sidebarResizer: requiredElement("#sidebar-resizer"),
   panelResizer: requiredElement("#panel-resizer"),
   app: requiredElement("#app"),
@@ -137,6 +139,7 @@ let editorState = {
     secondaryPath: "",
     welcomeClosed: false,
     welcomeActive: true,
+    workspaceCollapsed: false,
   },
   recent: [],
 };
@@ -205,6 +208,24 @@ function renderRecentWorkspaces() {
   elements.recentWorkspaces.textContent = recent?.length ? `最近工作区：${recent.join(" · ")}` : "";
 }
 
+async function loadWorkspaceTree() {
+  if (!session.workspace) {
+    elements.tree.replaceChildren();
+    const empty = document.createElement("div");
+    empty.className = "workspace-empty";
+    const message = document.createElement("p");
+    message.textContent = "尚未打开文件夹";
+    const open = document.createElement("button");
+    open.type = "button";
+    open.textContent = "打开文件夹";
+    open.addEventListener("click", () => void openLocalWorkspaceEntry("folder"));
+    empty.append(message, open);
+    elements.tree.append(empty);
+    return;
+  }
+  await explorerController.load();
+}
+
 async function initialize() {
   session = await fetch("/api/session").then(async (response) => {
     if (!response.ok) {
@@ -247,11 +268,13 @@ async function initialize() {
     ensureTerminalContent: () => terminalController.ensureActive(),
   });
   editorState = normalizeEditorState(session.editor);
-  elements.workspaceName.textContent = `${session.name} — Sonnet`;
-  elements.workspaceCaption.textContent = session.name;
-  elements.workspaceCaption.title = session.workspace;
-  elements.welcomeWorkspacePath.textContent = session.workspace;
-  elements.statusMessage.textContent = `Sonnet ${session.version} · ${session.workspace}`;
+  elements.workspaceName.textContent = session.name ? `${session.name} — Sonnet` : "Sonnet";
+  elements.workspaceCaption.textContent = session.name || "未打开文件夹";
+  elements.workspaceCaption.title = session.workspace || "";
+  elements.welcomeWorkspacePath.textContent = session.workspace || "尚未打开文件夹，请从文件菜单选择打开文件夹或打开文件。";
+  elements.statusMessage.textContent = session.workspace
+    ? `Sonnet ${session.version} · ${session.workspace}`
+    : `Sonnet ${session.version} · 无工作区`;
   compareLayout.value = editorState.settings.compareLayout || "split";
   applySidebarWidth();
   applyTerminalHeight();
@@ -259,6 +282,11 @@ async function initialize() {
     elements.quickOpenInput,
     elements.quickOpenResults,
     async (query, signal) => {
+      if (!session.workspace) {
+        quickOpen.hide();
+        void openLocalWorkspaceEntry("folder");
+        return [];
+      }
       const result = await request(`/api/files/index?q=${encodeURIComponent(query)}&limit=60`, { signal });
       return result.files;
     },
@@ -290,8 +318,9 @@ async function initialize() {
   });
   renderRecentWorkspaces();
   scrollSync.checked = editorState.settings.scrollSync !== false;
+  applyWorkspaceCollapse(editorState.settings.workspaceCollapsed);
   bindEvents();
-  await explorerController.load();
+  await loadWorkspaceTree();
   subscribeEvents();
   renderTabs();
   if (editorState.active && !(editorState.settings.welcomeActive && !editorState.settings.welcomeClosed)) {
@@ -356,17 +385,21 @@ function renderTabs() {
     welcomeTab.append(logo, name, close);
     elements.tabbar.append(welcomeTab);
   }
-  if (!editorState.tabs.length && editorState.settings.welcomeClosed) {
+  const visibleTabs = splitEnabled && paneDocuments[0]
+    ? [paneDocuments[0].path]
+    : editorState.tabs;
+  if (!visibleTabs.length && editorState.settings.welcomeClosed) {
     const placeholder = document.createElement("div");
     placeholder.className = "tab-placeholder";
     placeholder.textContent = "未打开文件";
     elements.tabbar.append(placeholder);
   }
-  for (const filePath of editorState.tabs) {
+  for (const filePath of visibleTabs) {
     const tab = document.createElement("div");
-    const active =
-      !editorState.settings.welcomeActive &&
-      filePath === (currentDocument?.path || editorState.active);
+    const active = splitEnabled
+      ? filePath === paneDocuments[0]?.path
+      : !editorState.settings.welcomeActive &&
+        filePath === (currentDocument?.path || editorState.active);
     tab.className = `tab${active ? " active" : ""}`;
     tab.setAttribute("role", "tab");
     tab.setAttribute("aria-selected", String(filePath === editorState.active));
@@ -410,6 +443,44 @@ function renderTabs() {
     tab.append(icon, name, dot, close);
     elements.tabbar.append(tab);
   }
+  renderSplitTabbar();
+}
+
+function renderSplitTabbar() {
+  elements.splitTabbar.replaceChildren();
+  if (!splitEnabled) {
+    elements.splitTabbar.hidden = true;
+    return;
+  }
+  elements.splitTabbar.hidden = false;
+  const documentValue = paneDocuments[1];
+  if (!documentValue) {
+    const empty = document.createElement("div");
+    empty.className = "split-tab-placeholder";
+    empty.textContent = "拆分编辑器";
+    elements.splitTabbar.append(empty);
+    return;
+  }
+  const tab = document.createElement("div");
+  tab.className = `split-tab${activePane === 1 ? " active" : ""}`;
+  const icon = document.createElement("span");
+  icon.className = `tab-file-icon codicon ${fileIconName(documentValue.path.split("/").pop() || "")}`;
+  const name = document.createElement("span");
+  name.className = "tab-name";
+  name.textContent = documentValue.path.split("/").pop() || documentValue.path;
+  const dirty = document.createElement("span");
+  const paneDirty =
+    documentValue.model.getAlternativeVersionId() !== documentValue.savedVersion;
+  dirty.className = `tab-dot${paneDirty ? " dirty" : ""}`;
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "tab-close";
+  close.textContent = "×";
+  close.title = "关闭拆分编辑器";
+  close.addEventListener("click", () => void disableEditorSplit());
+  tab.addEventListener("click", () => void switchActivePane(1));
+  tab.append(icon, name, dirty, close);
+  elements.splitTabbar.append(tab);
 }
 
 function updateWelcomeVisibility() {
@@ -739,6 +810,7 @@ async function switchActivePane(pane) {
   currentDocument = paneDocuments[pane];
   elements.editor.classList.toggle("active-pane", pane === 0);
   elements.splitEditor.classList.toggle("active-pane", pane === 1);
+  renderTabs();
   if (currentDocument) {
     editorState.settings.welcomeActive = false;
     elements.welcome.hidden = true;
@@ -1184,7 +1256,7 @@ async function createEntry(kind) {
         method: "PUT",
         body: JSON.stringify({ path: relative, content: "", revision: "" }),
       });
-      await explorerController.load();
+      await loadWorkspaceTree();
       await openDocument(created.path);
     } else {
       await request("/api/directories", {
@@ -1192,7 +1264,7 @@ async function createEntry(kind) {
         body: JSON.stringify({ path: relative }),
       });
       explorerController.expandedPaths.add(relative);
-      await explorerController.load();
+      await loadWorkspaceTree();
     }
   } catch (error) {
     setStatus(errorMessage(error), true);
@@ -1240,7 +1312,7 @@ async function deleteSelection() {
     }
     explorerController.removePath(target);
     renderTabs();
-    await explorerController.load();
+    await loadWorkspaceTree();
     if (editorState.active) {
       await openDocument(editorState.active, null, false);
     }
@@ -1274,7 +1346,7 @@ async function movePath(from, to, overwrite = false) {
     }
     explorerController.applyPathMove(from, to);
     renderTabs();
-    await explorerController.load();
+    await loadWorkspaceTree();
     if (comparedBeforeMove) {
       const movedCompare = explorerController.mapMovedPath(comparedBeforeMove, from, to);
       if (currentDocument && movedCompare !== currentDocument.path) {
@@ -1312,7 +1384,7 @@ function subscribeEvents() {
       return;
     }
     clearTimeout(treeRefreshTimer);
-    treeRefreshTimer = setTimeout(() => void explorerController.load(), 220);
+    treeRefreshTimer = setTimeout(() => void loadWorkspaceTree(), 220);
     if (currentDocument && (currentDocument.path === change.path || currentDocument.path.startsWith(`${change.path}/`))) {
       clearTimeout(diskSyncTimer);
       diskSyncTimer = setTimeout(() => void synchronizeDiskState(), 180);
@@ -1418,6 +1490,24 @@ function switchSidebar(view) {
     projectSearch?.focus();
   } else {
     projectSearch?.cancel();
+  }
+}
+
+function applyWorkspaceCollapse(collapsed, persist = false) {
+  editorState.settings.workspaceCollapsed = Boolean(collapsed);
+  elements.tree.hidden = editorState.settings.workspaceCollapsed;
+  elements.explorerView.classList.toggle("workspace-collapsed", editorState.settings.workspaceCollapsed);
+  elements.workspaceSectionToggle.setAttribute("aria-expanded", String(!editorState.settings.workspaceCollapsed));
+  const chevron = elements.workspaceSectionToggle.querySelector(".codicon");
+  chevron?.classList.toggle("codicon-chevron-down", !editorState.settings.workspaceCollapsed);
+  chevron?.classList.toggle("codicon-chevron-right", editorState.settings.workspaceCollapsed);
+  if (persist) {
+    void persistEditorState({
+      settings: {
+        ...editorState.settings,
+        workspaceCollapsed: editorState.settings.workspaceCollapsed,
+      },
+    }).catch((error) => setStatus(errorMessage(error), true));
   }
 }
 
@@ -1538,6 +1628,20 @@ async function showWelcomePage() {
     }
   }
   clearAllDocuments();
+  editorState.settings.welcomeClosed = false;
+  editorState.settings.welcomeActive = true;
+  elements.welcome.hidden = false;
+  await persistEditorState({
+    settings: {
+      ...editorState.settings,
+      welcomeClosed: false,
+      welcomeActive: true,
+      editorSplit: false,
+      secondaryPath: "",
+    },
+  }).catch((error) => setStatus(errorMessage(error), true));
+  renderTabs();
+  updateWelcomeVisibility();
 }
 
 async function openLocalWorkspaceEntry(kind) {
@@ -1592,7 +1696,7 @@ async function openLocalWorkspaceEntry(kind) {
     applyTerminalHeight();
     renderRecentWorkspaces();
     renderTabs();
-    await explorerController.load();
+    await loadWorkspaceTree();
     const target = result.openedFile || editorState.active;
     if (target) {
       await openDocument(target, null, false);
@@ -1638,6 +1742,9 @@ function bindEvents() {
   });
   elements.explorerActivity.addEventListener("click", () => switchSidebar("explorer"));
   elements.searchActivity.addEventListener("click", () => switchSidebar("search"));
+  elements.workspaceSectionToggle.addEventListener("click", () => {
+    applyWorkspaceCollapse(!editorState.settings.workspaceCollapsed, true);
+  });
   document.querySelectorAll("[data-welcome-action]").forEach((button) => {
     button.addEventListener("click", () => {
       switch (button.getAttribute("data-welcome-action")) {
@@ -1664,7 +1771,7 @@ function bindEvents() {
   });
   document.querySelector("#new-file").addEventListener("click", () => void createEntry("file"));
   document.querySelector("#new-folder").addEventListener("click", () => void createEntry("folder"));
-  document.querySelector("#refresh-tree").addEventListener("click", () => void explorerController.load());
+  document.querySelector("#refresh-tree").addEventListener("click", () => void loadWorkspaceTree());
   elements.renameEntry.addEventListener("click", () => void renameSelection());
   elements.deleteEntry.addEventListener("click", () => void deleteSelection());
   elements.reloadExternal.addEventListener("click", () => void reloadExternalConflict());

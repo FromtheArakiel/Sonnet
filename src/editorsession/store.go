@@ -20,17 +20,18 @@ const (
 )
 
 type Settings struct {
-	MarkdownLayout string `json:"markdownLayout"`
-	ScrollSync     bool   `json:"scrollSync"`
-	ComparePath    string `json:"comparePath"`
-	CompareLayout  string `json:"compareLayout"`
-	TerminalHeight int    `json:"terminalHeight"`
-	PanelVisible   bool   `json:"panelVisible"`
-	SidebarWidth   int    `json:"sidebarWidth"`
-	EditorSplit    bool   `json:"editorSplit"`
-	SecondaryPath  string `json:"secondaryPath"`
-	WelcomeClosed  bool   `json:"welcomeClosed"`
-	WelcomeActive  bool   `json:"welcomeActive"`
+	MarkdownLayout     string `json:"markdownLayout"`
+	ScrollSync         bool   `json:"scrollSync"`
+	ComparePath        string `json:"comparePath"`
+	CompareLayout      string `json:"compareLayout"`
+	TerminalHeight     int    `json:"terminalHeight"`
+	PanelVisible       bool   `json:"panelVisible"`
+	SidebarWidth       int    `json:"sidebarWidth"`
+	EditorSplit        bool   `json:"editorSplit"`
+	SecondaryPath      string `json:"secondaryPath"`
+	WelcomeClosed      bool   `json:"welcomeClosed"`
+	WelcomeActive      bool   `json:"welcomeActive"`
+	WorkspaceCollapsed bool   `json:"workspaceCollapsed"`
 }
 
 type RecentWorkspace struct {
@@ -68,6 +69,7 @@ type Store struct {
 	workspace  string
 	path       string
 	recentPath string
+	volatile   bool
 	mu         sync.RWMutex
 	state      persisted
 	recent     []RecentWorkspace
@@ -113,6 +115,25 @@ func Open(stateDir, workspace string) (*Store, error) {
 		return nil, err
 	}
 	return store, nil
+}
+
+func NewEmpty() *Store {
+	store := &Store{
+		state: persisted{
+			Version: 1,
+			Settings: Settings{
+				MarkdownLayout: "editor",
+				ScrollSync:     true,
+				CompareLayout:  "split",
+				TerminalHeight: 245,
+				SidebarWidth:   300,
+				WelcomeActive:  true,
+			},
+		},
+		volatile: true,
+	}
+	store.sanitize()
+	return store
 }
 
 func (s *Store) Snapshot() Snapshot {
@@ -348,6 +369,9 @@ func cloneRecent(values []RecentWorkspace) []RecentWorkspace {
 }
 
 func (s *Store) updateRecent() {
+	if s.volatile {
+		return
+	}
 	entry := RecentWorkspace{
 		Path:       s.workspace,
 		Name:       filepath.Base(s.workspace),
@@ -389,6 +413,9 @@ func prependRecent(values []RecentWorkspace, entry RecentWorkspace, limit int) [
 
 func (s *Store) persist() error {
 	s.state.UpdatedAt = time.Now().UTC()
+	if s.volatile {
+		return nil
+	}
 	return writeJSONAtomic(s.path, s.state)
 }
 

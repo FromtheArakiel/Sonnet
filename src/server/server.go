@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"path"
 	"strings"
 	"sync"
@@ -60,9 +61,21 @@ func New(config Config) (*Server, error) {
 	if config.StateDir == "" {
 		return nil, errors.New("server state directory is required")
 	}
-	runtime, err := buildWorkspaceRuntime(config.StateDir, config.Workspace, 1)
-	if err != nil {
-		return nil, err
+	var runtime *workspaceRuntime
+	var err error
+	terminalRoot := ""
+	if config.Workspace == nil {
+		runtime = &workspaceRuntime{
+			generation: 1,
+			editor:     editorsession.NewEmpty(),
+		}
+		terminalRoot, _ = os.UserHomeDir()
+	} else {
+		runtime, err = buildWorkspaceRuntime(config.StateDir, config.Workspace, 1)
+		if err != nil {
+			return nil, err
+		}
+		terminalRoot = config.Workspace.Root()
 	}
 	server := &Server{
 		runtime:     runtime,
@@ -71,7 +84,7 @@ func New(config Config) (*Server, error) {
 		token:       config.Token,
 		version:     config.Version,
 		shutdown:    make(chan struct{}),
-		terminal:    terminal.NewManager(config.Workspace.Root(), config.Shell),
+		terminal:    terminal.NewManager(terminalRoot, config.Shell),
 		eventHub:    events.NewHub[filewatch.Event](),
 	}
 	mux := http.NewServeMux()
@@ -115,9 +128,13 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	watchContext, cancelWatch := context.WithCancel(ctx)
 	defer cancelWatch()
 	runtime := s.currentRuntime()
-	watcher, err := filewatch.New(runtime.workspace.Root(), runtime.ignore.Ignore)
-	if err != nil {
-		return fmt.Errorf("start file watcher: %w", err)
+	var watcher *filewatch.Watcher
+	var err error
+	if runtime.workspace != nil {
+		watcher, err = filewatch.New(runtime.workspace.Root(), runtime.ignore.Ignore)
+		if err != nil {
+			return fmt.Errorf("start file watcher: %w", err)
+		}
 	}
 	watchDone := make(chan struct{})
 	go func() {
@@ -166,10 +183,16 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) session(w http.ResponseWriter, _ *http.Request) {
 	runtime := s.currentRuntime()
+	workspacePath := ""
+	name := ""
+	if runtime.workspace != nil {
+		workspacePath = runtime.workspace.Root()
+		name = path.Base(strings.ReplaceAll(workspacePath, "\\", "/"))
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"token":     s.token,
-		"workspace": runtime.workspace.Root(),
-		"name":      path.Base(strings.ReplaceAll(runtime.workspace.Root(), "\\", "/")),
+		"workspace": workspacePath,
+		"name":      name,
 		"version":   s.version,
 		"editor":    runtime.editor.Snapshot(),
 	})

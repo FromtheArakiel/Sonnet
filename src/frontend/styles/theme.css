@@ -256,6 +256,27 @@ button:focus-visible {
   font-style: italic;
 }
 
+.workspace-empty {
+  display: grid;
+  justify-items: start;
+  gap: 9px;
+  padding: 13px 12px;
+  color: #999;
+  font-size: 12px;
+}
+
+.workspace-empty p {
+  margin: 0;
+}
+
+.workspace-empty button {
+  padding: 5px 11px;
+  border: 1px solid #1683c5;
+  border-radius: 3px;
+  color: #fff;
+  background: #0e639c;
+}
+
 .search-form {
   display: grid;
   gap: 7px;
