@@ -1,0 +1,19 @@
+# Build output
+/bin/
+/src/web/dist/
+
+# Local dependencies and caches
+/modules/*/node_modules/
+/.cache/
+
+# Editor and operating-system files
+/.idea/
+/.vscode/
+.DS_Store
+Thumbs.db
+*.log
+*.test.exe
+
+# Local daemon state when SONNET_HOME points into the repository
+/.sonnet/
+docs/

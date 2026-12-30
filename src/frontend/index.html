@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
+    <title>Sonnet</title>
+    <link rel="stylesheet" href="__MAIN_CSS__" />
+  </head>
+  <body>
+    <div id="app">
+      <header class="titlebar">
+        <div class="brand" aria-label="Sonnet">
+          <span class="brand-mark">S</span>
+          <span>Sonnet</span>
+        </div>
+        <div class="workspace-name" id="workspace-name">正在连接…</div>
+        <div class="title-actions">
+          <button id="compare-button" class="toolbar-button" type="button" title="与另一个文件比较" disabled>
+            比较
+          </button>
+          <button id="preview-button" class="toolbar-button" type="button" title="切换 Markdown 预览" disabled>
+            预览
+          </button>
+          <button id="save-button" class="toolbar-button primary" type="button" title="保存 (Ctrl+S)" disabled>
+            保存
+          </button>
+        </div>
+      </header>
+
+      <div class="workbench">
+        <nav class="activity-bar" aria-label="功能">
+          <button id="explorer-activity" class="activity-button active" type="button" title="资源管理器" aria-label="资源管理器">
+            <span aria-hidden="true">▤</span>
+          </button>
+          <button id="search-activity" class="activity-button" type="button" title="项目搜索 (Ctrl+Shift+F)" aria-label="项目搜索">
+            <span aria-hidden="true">⌕</span>
+          </button>
+          <button id="terminal-activity" class="activity-button" type="button" title="终端 (Ctrl+`)" aria-label="终端">
+            <span aria-hidden="true">›_</span>
+          </button>
+        </nav>
+
+        <aside class="sidebar">
+          <div id="explorer-view" class="sidebar-view">
+            <div class="sidebar-heading">
+              <span>资源管理器</span>
+              <div class="sidebar-tools">
+                <button id="new-file" type="button" title="新建文件">＋</button>
+                <button id="new-folder" type="button" title="新建文件夹">▱</button>
+                <button id="rename-entry" type="button" title="重命名 (F2)" disabled>✎</button>
+                <button id="delete-entry" type="button" title="删除 (Delete)" disabled>⌫</button>
+                <button id="refresh-tree" type="button" title="刷新">↻</button>
+              </div>
+            </div>
+            <div class="workspace-caption">
+              <span id="workspace-caption">工作区</span>
+            </div>
+            <div id="tree" class="tree" role="tree" aria-label="工作区文件"></div>
+          </div>
+          <div id="search-view" class="sidebar-view" hidden>
+            <div class="sidebar-heading"><span>项目搜索</span></div>
+            <form id="search-form" class="search-form">
+              <input id="search-input" type="search" placeholder="搜索工作区文本" autocomplete="off" />
+              <div class="search-options">
+                <label><input id="search-case" type="checkbox" /> 区分大小写</label>
+                <label><input id="search-regex" type="checkbox" /> 正则</label>
+                <button type="submit">搜索</button>
+              </div>
+            </form>
+            <div id="search-summary" class="search-summary">输入文本或正则表达式</div>
+            <div id="search-results" class="search-results"></div>
+          </div>
+        </aside>
+
+        <main class="main-area">
+          <div class="tabbar" id="tabbar" role="tablist" aria-label="已打开文件"></div>
+          <section class="editors">
+            <div id="welcome" class="welcome">
+              <div class="welcome-content">
+                <div class="welcome-hero">
+                  <span class="welcome-mark">S</span>
+                  <div>
+                    <h1>开始使用 Sonnet</h1>
+                    <p>轻量、快速的本地文本工作台</p>
+                  </div>
+                </div>
+                <div class="welcome-grid">
+                  <section class="welcome-section">
+                    <h2>开始</h2>
+                    <button class="welcome-action" type="button" data-welcome-action="quick-open">
+                      <span>⌕</span><strong>快速打开文件</strong><kbd>Ctrl P</kbd>
+                    </button>
+                    <button class="welcome-action" type="button" data-welcome-action="search">
+                      <span>⌕</span><strong>搜索工作区</strong><kbd>Ctrl Shift F</kbd>
+                    </button>
+                    <button class="welcome-action" type="button" data-welcome-action="terminal">
+                      <span>›_</span><strong>打开终端</strong><kbd>Ctrl `</kbd>
+                    </button>
+                    <button class="welcome-action" type="button" data-welcome-action="new-file">
+                      <span>＋</span><strong>新建文件</strong>
+                    </button>
+                  </section>
+                  <section class="welcome-section welcome-workspace">
+                    <h2>工作区</h2>
+                    <div class="workspace-path" id="welcome-workspace-path"></div>
+                    <p>文件树、索引、会话和终端都归属于这个本地工作区。</p>
+                    <div class="shortcut-card">
+                      <strong>编辑器内快捷操作</strong>
+                      <span><kbd>Ctrl</kbd><kbd>F</kbd> 文本与正则查找</span>
+                      <span><kbd>F2</kbd> 重命名文件</span>
+                      <span><kbd>Delete</kbd> 删除选中文件</span>
+                    </div>
+                    <p id="recent-workspaces" class="recent-workspaces"></p>
+                  </section>
+                </div>
+              </div>
+            </div>
+            <div id="editor" class="editor" hidden></div>
+            <div class="preview-shell" id="preview-shell" hidden>
+              <div class="preview-controls">
+                <label><input id="scroll-sync" type="checkbox" checked /> 同步滚动</label>
+                <span>只读预览</span>
+              </div>
+              <div class="preview-body">
+                <nav id="markdown-toc" class="markdown-toc" aria-label="文档目录" hidden></nav>
+                <article id="preview" class="markdown-preview" aria-readonly="true"></article>
+              </div>
+            </div>
+            <div id="diff-shell" class="diff-shell" hidden>
+              <div class="diff-toolbar">
+                <span id="compare-label">文件比较</span>
+                <label>
+                  布局
+                  <select id="compare-layout">
+                    <option value="split">并排</option>
+                    <option value="inline">行内</option>
+                  </select>
+                </label>
+                <button id="exit-compare" type="button">退出比较</button>
+              </div>
+              <div id="diff-editor" class="diff-editor"></div>
+            </div>
+            <div id="external-notice" class="external-notice" hidden role="alert">
+              <span id="external-message"></span>
+              <button id="reload-external" type="button">重新载入</button>
+              <button id="overwrite-external" type="button">覆盖磁盘</button>
+              <button id="dismiss-external" type="button">稍后处理</button>
+            </div>
+          </section>
+
+          <section id="terminal-panel" class="terminal-panel" hidden>
+            <div class="panel-heading">
+              <div class="terminal-heading">
+                <span>终端</span>
+                <div id="terminal-tabs" class="terminal-tabs"></div>
+                <button id="add-terminal" type="button" title="新建终端">＋</button>
+              </div>
+              <button id="close-terminal" type="button" title="关闭终端">×</button>
+            </div>
+            <div id="terminal-hosts" class="terminal-hosts"></div>
+          </section>
+        </main>
+      </div>
+
+      <footer class="statusbar">
+        <span id="status-message">正在连接 Sonnet Go 服务…</span>
+        <span id="editor-status"></span>
+      </footer>
+    </div>
+
+    <div id="quick-open" class="quick-open" hidden>
+      <div class="quick-open-dialog">
+        <input id="quick-open-input" type="text" placeholder="输入文件名或路径（Ctrl+P）" autocomplete="off" />
+        <div id="quick-open-results" class="quick-open-results"></div>
+        <div class="quick-open-help"><kbd>↑</kbd><kbd>↓</kbd> 选择　<kbd>Enter</kbd> 打开　<kbd>Esc</kbd> 关闭</div>
+      </div>
+    </div>
+
+    <script type="module" src="__MAIN_JS__"></script>
+  </body>
+</html>
