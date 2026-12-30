@@ -4,41 +4,68 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>Sonnet</title>
     <link rel="stylesheet" href="__MAIN_CSS__" />
   </head>
   <body>
-    <div id="app">
+    <div id="app" class="monaco-workbench">
       <header class="titlebar">
-        <div class="brand" aria-label="Sonnet">
-          <span class="brand-mark">S</span>
-          <span>Sonnet</span>
+        <div class="titlebar-left">
+          <img class="app-logo" src="/favicon.svg" alt="" aria-hidden="true" />
+          <nav class="menubar" aria-label="应用菜单">
+            <button type="button" data-menu="file">文件</button>
+            <button type="button" data-menu="edit">编辑</button>
+            <button type="button" data-menu="selection">选择</button>
+            <button type="button" data-menu="view">查看</button>
+            <button type="button" data-menu="go">转到</button>
+            <button type="button" data-menu="run">运行</button>
+            <button type="button" data-menu="terminal">终端</button>
+            <button type="button" data-menu="help">帮助</button>
+          </nav>
         </div>
-        <div class="workspace-name" id="workspace-name">正在连接…</div>
-        <div class="title-actions">
-          <button id="compare-button" class="toolbar-button" type="button" title="与另一个文件比较" disabled>
-            比较
+        <div class="titlebar-center">
+          <button id="workspace-name" class="command-center" type="button" title="显示命令中心">
+            <span>正在连接…</span>
           </button>
-          <button id="preview-button" class="toolbar-button" type="button" title="切换 Markdown 预览" disabled>
-            预览
-          </button>
-          <button id="save-button" class="toolbar-button primary" type="button" title="保存 (Ctrl+S)" disabled>
-            保存
-          </button>
+        </div>
+        <div class="titlebar-right">
+          <button type="button" class="title-action codicon codicon-layout" data-unsupported="编辑器布局" title="自定义布局"></button>
+          <div class="window-controls" aria-label="窗口控制">
+            <button type="button" class="codicon codicon-chrome-minimize" data-window-action="minimize" title="最小化"></button>
+            <button type="button" class="codicon codicon-chrome-maximize" data-window-action="maximize" title="最大化"></button>
+            <button type="button" class="codicon codicon-chrome-close close" data-window-action="close" title="关闭"></button>
+          </div>
         </div>
       </header>
 
       <div class="workbench">
-        <nav class="activity-bar" aria-label="功能">
-          <button id="explorer-activity" class="activity-button active" type="button" title="资源管理器" aria-label="资源管理器">
-            <span aria-hidden="true">▤</span>
-          </button>
-          <button id="search-activity" class="activity-button" type="button" title="项目搜索 (Ctrl+Shift+F)" aria-label="项目搜索">
-            <span aria-hidden="true">⌕</span>
-          </button>
-          <button id="terminal-activity" class="activity-button" type="button" title="终端 (Ctrl+`)" aria-label="终端">
-            <span aria-hidden="true">›_</span>
-          </button>
+        <nav class="activity-bar" aria-label="活动栏">
+          <div class="activity-top">
+            <button id="explorer-activity" class="activity-button checked" type="button" title="资源管理器" aria-label="资源管理器">
+              <span class="codicon codicon-files"></span>
+            </button>
+            <button id="search-activity" class="activity-button" type="button" title="搜索" aria-label="搜索">
+              <span class="codicon codicon-search"></span>
+            </button>
+            <button class="activity-button" type="button" title="源代码管理" data-unsupported="源代码管理">
+              <span class="codicon codicon-source-control"></span>
+            </button>
+            <button class="activity-button" type="button" title="运行和调试" data-unsupported="运行和调试">
+              <span class="codicon codicon-run-all"></span>
+            </button>
+            <button class="activity-button" type="button" title="扩展" data-unsupported="扩展">
+              <span class="codicon codicon-extensions"></span>
+            </button>
+          </div>
+          <div class="activity-bottom">
+            <button class="activity-button" type="button" title="账户" data-unsupported="账户">
+              <span class="codicon codicon-account"></span>
+            </button>
+            <button class="activity-button" type="button" title="管理" data-unsupported="设置与管理">
+              <span class="codicon codicon-settings-gear"></span>
+            </button>
+          </div>
         </nav>
 
         <aside class="sidebar">
@@ -46,40 +73,65 @@
             <div class="sidebar-heading">
               <span>资源管理器</span>
               <div class="sidebar-tools">
-                <button id="new-file" type="button" title="新建文件">＋</button>
-                <button id="new-folder" type="button" title="新建文件夹">▱</button>
-                <button id="rename-entry" type="button" title="重命名 (F2)" disabled>✎</button>
-                <button id="delete-entry" type="button" title="删除 (Delete)" disabled>⌫</button>
-                <button id="refresh-tree" type="button" title="刷新">↻</button>
+                <button id="new-file" class="codicon codicon-new-file" type="button" title="新建文件"></button>
+                <button id="new-folder" class="codicon codicon-new-folder" type="button" title="新建文件夹"></button>
+                <button id="rename-entry" class="codicon codicon-edit" type="button" title="重命名" disabled></button>
+                <button id="delete-entry" class="codicon codicon-trash" type="button" title="删除" disabled></button>
+                <button id="refresh-tree" class="codicon codicon-refresh" type="button" title="刷新资源管理器"></button>
+                <button class="codicon codicon-collapse-all" type="button" title="折叠文件夹" data-unsupported="折叠所有文件夹"></button>
               </div>
             </div>
-            <div class="workspace-caption">
+            <button class="section-title" type="button" aria-expanded="true">
+              <span class="codicon codicon-chevron-down"></span>
               <span id="workspace-caption">工作区</span>
-            </div>
+              <span class="section-actions codicon codicon-more" data-unsupported="工作区视图操作"></span>
+            </button>
             <div id="tree" class="tree" role="tree" aria-label="工作区文件"></div>
+            <div class="sidebar-sections">
+              <button type="button" data-unsupported="大纲"><span class="codicon codicon-chevron-right"></span>大纲</button>
+              <button type="button" data-unsupported="时间线"><span class="codicon codicon-chevron-right"></span>时间线</button>
+            </div>
           </div>
+
           <div id="search-view" class="sidebar-view" hidden>
-            <div class="sidebar-heading"><span>项目搜索</span></div>
+            <div class="sidebar-heading"><span>搜索</span></div>
             <form id="search-form" class="search-form">
-              <input id="search-input" type="search" placeholder="搜索工作区文本" autocomplete="off" />
+              <div class="search-input-wrap">
+                <span class="codicon codicon-search"></span>
+                <input id="search-input" type="search" placeholder="在工作区中搜索" autocomplete="off" />
+              </div>
               <div class="search-options">
-                <label><input id="search-case" type="checkbox" /> 区分大小写</label>
-                <label><input id="search-regex" type="checkbox" /> 正则</label>
-                <button type="submit">搜索</button>
+                <label><input id="search-case" type="checkbox" /> 区分大小写（Aa）</label>
+                <label><input id="search-regex" type="checkbox" /> 使用正则表达式（.*）</label>
+                <button class="codicon codicon-refresh" type="submit" title="刷新搜索"></button>
               </div>
             </form>
             <div id="search-summary" class="search-summary">输入文本或正则表达式</div>
             <div id="search-results" class="search-results"></div>
           </div>
+          <div id="sidebar-resizer" class="sash vertical-sash" title="拖动调整侧栏宽度，双击恢复默认宽度"></div>
         </aside>
 
         <main class="main-area">
-          <div class="tabbar" id="tabbar" role="tablist" aria-label="已打开文件"></div>
+          <div class="tabs-row">
+            <div id="tabbar" class="tabbar" role="tablist" aria-label="已打开文件"></div>
+            <div class="tab-actions">
+              <button id="compare-button" class="codicon codicon-diff" type="button" title="比较文件" disabled></button>
+              <button id="preview-button" class="codicon codicon-open-preview" type="button" title="Markdown 预览" disabled></button>
+              <button id="save-button" class="codicon codicon-save" type="button" title="保存 (Ctrl+S)" disabled></button>
+              <button id="split-editor-button" class="codicon codicon-split-horizontal" type="button" title="拆分编辑器"></button>
+              <button class="codicon codicon-more" type="button" title="更多操作" data-unsupported="编辑器组操作"></button>
+            </div>
+          </div>
+          <nav id="breadcrumbs" class="breadcrumbs" aria-label="面包屑">
+            <span class="codicon codicon-folder-opened"></span><span>暂无打开的编辑器</span>
+          </nav>
+
           <section class="editors">
             <div id="welcome" class="welcome">
               <div class="welcome-content">
                 <div class="welcome-hero">
-                  <span class="welcome-mark">S</span>
+                  <img class="welcome-mark" src="/favicon.svg" alt="" aria-hidden="true" />
                   <div>
                     <h1>开始使用 Sonnet</h1>
                     <p>轻量、快速的本地文本工作台</p>
@@ -89,16 +141,22 @@
                   <section class="welcome-section">
                     <h2>开始</h2>
                     <button class="welcome-action" type="button" data-welcome-action="quick-open">
-                      <span>⌕</span><strong>快速打开文件</strong><kbd>Ctrl P</kbd>
+                      <span class="codicon codicon-go-to-file"></span><strong>快速打开文件</strong><kbd>Ctrl P</kbd>
                     </button>
-                    <button class="welcome-action" type="button" data-welcome-action="search">
-                      <span>⌕</span><strong>搜索工作区</strong><kbd>Ctrl Shift F</kbd>
+                    <button class="welcome-action" type="button" data-welcome-action="open-folder">
+                      <span class="codicon codicon-folder-opened"></span><strong>打开文件夹...</strong>
                     </button>
-                    <button class="welcome-action" type="button" data-welcome-action="terminal">
-                      <span>›_</span><strong>打开终端</strong><kbd>Ctrl `</kbd>
+                    <button class="welcome-action" type="button" data-welcome-action="open-file">
+                      <span class="codicon codicon-file"></span><strong>打开本地文件...</strong>
                     </button>
                     <button class="welcome-action" type="button" data-welcome-action="new-file">
-                      <span>＋</span><strong>新建文件</strong>
+                      <span class="codicon codicon-new-file"></span><strong>新建文件</strong>
+                    </button>
+                    <button class="welcome-action" type="button" data-welcome-action="search">
+                      <span class="codicon codicon-search"></span><strong>搜索工作区</strong><kbd>Ctrl Shift F</kbd>
+                    </button>
+                    <button class="welcome-action" type="button" data-welcome-action="terminal">
+                      <span class="codicon codicon-terminal"></span><strong>打开终端</strong><kbd>Ctrl `</kbd>
                     </button>
                   </section>
                   <section class="welcome-section welcome-workspace">
@@ -106,10 +164,11 @@
                     <div class="workspace-path" id="welcome-workspace-path"></div>
                     <p>文件树、索引、会话和终端都归属于这个本地工作区。</p>
                     <div class="shortcut-card">
-                      <strong>编辑器内快捷操作</strong>
+                      <strong>编辑器快捷操作</strong>
+                      <span><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>P</kbd> 命令面板</span>
                       <span><kbd>Ctrl</kbd><kbd>F</kbd> 文本与正则查找</span>
-                      <span><kbd>F2</kbd> 重命名文件</span>
-                      <span><kbd>Delete</kbd> 删除选中文件</span>
+                      <span><kbd>Ctrl</kbd><kbd>J</kbd> 显示或隐藏面板</span>
+                      <span><kbd>Alt</kbd><kbd>Z</kbd> 切换自动换行</span>
                     </div>
                     <p id="recent-workspaces" class="recent-workspaces"></p>
                   </section>
@@ -120,7 +179,7 @@
             <div class="preview-shell" id="preview-shell" hidden>
               <div class="preview-controls">
                 <label><input id="scroll-sync" type="checkbox" checked /> 同步滚动</label>
-                <span>只读预览</span>
+                <span><span class="codicon codicon-lock"></span> 只读预览</span>
               </div>
               <div class="preview-body">
                 <nav id="markdown-toc" class="markdown-toc" aria-label="文档目录" hidden></nav>
@@ -130,18 +189,16 @@
             <div id="diff-shell" class="diff-shell" hidden>
               <div class="diff-toolbar">
                 <span id="compare-label">文件比较</span>
-                <label>
-                  布局
-                  <select id="compare-layout">
-                    <option value="split">并排</option>
-                    <option value="inline">行内</option>
-                  </select>
-                </label>
-                <button id="exit-compare" type="button">退出比较</button>
+                <label>布局 <select id="compare-layout"><option value="split">并排</option><option value="inline">行内</option></select></label>
+                <button id="exit-compare" class="codicon codicon-close" type="button" title="退出比较"></button>
               </div>
               <div id="diff-editor" class="diff-editor"></div>
             </div>
+            <div id="split-editor-shell" class="split-editor-shell" hidden>
+              <div id="split-editor" class="split-editor"></div>
+            </div>
             <div id="external-notice" class="external-notice" hidden role="alert">
+              <span class="codicon codicon-warning"></span>
               <span id="external-message"></span>
               <button id="reload-external" type="button">重新载入</button>
               <button id="overwrite-external" type="button">覆盖磁盘</button>
@@ -150,33 +207,71 @@
           </section>
 
           <section id="terminal-panel" class="terminal-panel" hidden>
-            <div class="panel-heading">
-              <div class="terminal-heading">
-                <span>终端</span>
-                <div id="terminal-tabs" class="terminal-tabs"></div>
-                <button id="add-terminal" type="button" title="新建终端">＋</button>
+            <div id="panel-resizer" class="sash horizontal-sash" title="拖动调整面板高度"></div>
+            <div class="panel-titlebar">
+              <div class="panel-tabs" role="tablist" aria-label="面板">
+                <button type="button" data-panel-tab="problems">问题</button>
+                <button type="button" data-panel-tab="output">输出</button>
+                <button type="button" data-panel-tab="debug">调试控制台</button>
+                <button type="button" class="active" data-panel-tab="terminal">终端</button>
+                <button type="button" data-panel-tab="ports">端口</button>
               </div>
-              <button id="close-terminal" type="button" title="关闭终端">×</button>
+              <div class="panel-actions">
+                <button id="maximize-panel" class="codicon codicon-panel-maximize" type="button" title="最大化面板"></button>
+                <button id="close-terminal" class="codicon codicon-close" type="button" title="关闭面板"></button>
+              </div>
             </div>
-            <div id="terminal-hosts" class="terminal-hosts"></div>
+            <div class="terminal-view">
+              <div class="terminal-toolbar">
+                <span id="terminal-current-profile" class="terminal-profile-label">终端</span>
+                <button id="add-terminal" class="codicon codicon-add" type="button" title="新建终端"></button>
+                <button class="codicon codicon-split-horizontal" type="button" title="拆分终端" data-unsupported="拆分终端"></button>
+                <button id="kill-terminal" class="codicon codicon-trash" type="button" title="终止终端"></button>
+                <button class="codicon codicon-ellipsis" type="button" title="终端操作" data-unsupported="终端高级操作"></button>
+                <span class="terminal-toolbar-spacer"></span>
+                <div id="terminal-tabs" class="terminal-tabs"></div>
+              </div>
+              <div id="terminal-hosts" class="terminal-hosts"></div>
+            </div>
           </section>
         </main>
       </div>
 
       <footer class="statusbar">
-        <span id="status-message">正在连接 Sonnet Go 服务…</span>
-        <span id="editor-status"></span>
+        <div class="status-left">
+          <button class="status-item codicon codicon-remote" type="button" data-unsupported="远程窗口"></button>
+          <span id="status-message" class="status-item status-message">正在连接 Sonnet Go 服务…</span>
+          <button class="status-item codicon codicon-error" type="button" data-unsupported="问题面板"> 0</button>
+          <button class="status-item codicon codicon-warning" type="button" data-unsupported="问题面板"> 0</button>
+        </div>
+        <div class="status-right">
+          <span id="editor-status" class="editor-status"></span>
+          <button class="status-item codicon codicon-bell" type="button" data-unsupported="通知中心"></button>
+        </div>
       </footer>
     </div>
 
+    <div id="menubar-popover" class="menubar-popover" hidden></div>
+
     <div id="quick-open" class="quick-open" hidden>
       <div class="quick-open-dialog">
-        <input id="quick-open-input" type="text" placeholder="输入文件名或路径（Ctrl+P）" autocomplete="off" />
+        <div class="quick-input-title">搜索文件</div>
+        <input id="quick-open-input" type="text" placeholder="输入文件名或路径" autocomplete="off" />
         <div id="quick-open-results" class="quick-open-results"></div>
         <div class="quick-open-help"><kbd>↑</kbd><kbd>↓</kbd> 选择　<kbd>Enter</kbd> 打开　<kbd>Esc</kbd> 关闭</div>
       </div>
     </div>
 
+    <div id="command-palette" class="quick-open command-palette" hidden>
+      <div class="quick-open-dialog">
+        <div class="quick-input-title">命令面板</div>
+        <input id="command-palette-input" type="text" placeholder="键入命令名称" autocomplete="off" />
+        <div id="command-palette-results" class="quick-open-results"></div>
+        <div class="quick-open-help"><kbd>↑</kbd><kbd>↓</kbd> 选择　<kbd>Enter</kbd> 执行　<kbd>Esc</kbd> 关闭</div>
+      </div>
+    </div>
+
+    <div id="toast-region" class="toast-region" aria-live="polite"></div>
     <script type="module" src="__MAIN_JS__"></script>
   </body>
 </html>

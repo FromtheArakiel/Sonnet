@@ -3,6 +3,7 @@ package tests
 import (
 	"bytes"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -10,8 +11,33 @@ import (
 	"github.com/gorilla/websocket"
 
 	serverpkg "sonnet/src/server"
+	terminalpkg "sonnet/src/terminal"
 	workspacepkg "sonnet/src/workspace"
 )
+
+func TestTerminalProfilesMatchOperatingSystem(t *testing.T) {
+	profiles := terminalpkg.NewManager(t.TempDir(), "").Profiles()
+	if len(profiles) == 0 {
+		t.Fatal("no terminal profiles were discovered")
+	}
+	ids := make(map[string]bool)
+	for _, profile := range profiles {
+		ids[profile.ID] = true
+	}
+	if runtime.GOOS == "windows" {
+		if !ids["cmd"] || !ids["powershell"] {
+			t.Fatalf("Windows profiles = %#v, want cmd and powershell", profiles)
+		}
+		if profiles[0].ID != "cmd" || !profiles[0].Default {
+			t.Fatalf("default Windows profile = %#v, want cmd", profiles[0])
+		}
+	} else {
+		want := "bash"
+		if !ids[want] && !ids["shell"] {
+			t.Fatalf("Linux profiles = %#v, want bash or fallback shell", profiles)
+		}
+	}
+}
 
 func TestTerminalWebSocketStartsShell(t *testing.T) {
 	root := t.TempDir()

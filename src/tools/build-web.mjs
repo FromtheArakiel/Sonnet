@@ -1,4 +1,4 @@
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +12,11 @@ const { context, build } = require("esbuild");
 const watch = process.argv.includes("--watch");
 
 await rm(outdir, { recursive: true, force: true });
+await mkdir(outdir, { recursive: true });
+await copyFile(
+  path.join(root, "src", "frontend", "favicon.svg"),
+  path.join(outdir, "favicon.svg"),
+);
 
 const indexPlugin = {
   name: "sonnet-index",

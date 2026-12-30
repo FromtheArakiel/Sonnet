@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -19,7 +18,9 @@ const maxSessions int64 = 8
 
 type Manager struct {
 	root     string
+	rootMu   sync.RWMutex
 	shell    string
+	profiles []Profile
 	sessions atomic.Int64
 	upgrader websocket.Upgrader
 	mu       sync.Mutex
@@ -39,10 +40,11 @@ type activeSession struct {
 
 func NewManager(root, shell string) *Manager {
 	manager := &Manager{
-		root:   root,
-		shell:  shell,
-		active: make(map[uint64]*activeSession),
-		done:   make(chan struct{}),
+		root:     root,
+		shell:    shell,
+		profiles: discoverProfiles(shell),
+		active:   make(map[uint64]*activeSession),
+		done:     make(chan struct{}),
 	}
 	manager.upgrader = websocket.Upgrader{
 		ReadBufferSize:  4096,
@@ -77,9 +79,10 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	shell, args := loginShell(m.shell)
+	profile := m.resolveProfile(r.URL.Query().Get("shell"))
+	shell, args := profile.command()
 	command := terminal.Command(shell, args...)
-	command.Dir = m.root
+	command.Dir = m.rootPath()
 	command.Env = os.Environ()
 	configureCommand(command)
 	if err := command.Start(); err != nil {
@@ -234,25 +237,39 @@ func sameOrigin(r *http.Request) bool {
 	return err == nil && parsed.Host == r.Host
 }
 
-func loginShell(configured string) (string, []string) {
-	if configured != "" {
-		return configured, shellArguments(configured)
-	}
-	if runtime.GOOS == "windows" {
-		if shell := os.Getenv("COMSPEC"); shell != "" {
-			return shell, nil
-		}
-		return "cmd.exe", nil
-	}
-	if shell := os.Getenv("SHELL"); shell != "" {
-		return shell, []string{"-l"}
-	}
-	return "/bin/sh", nil
+func (m *Manager) Profiles() []Profile {
+	result := make([]Profile, len(m.profiles))
+	copy(result, m.profiles)
+	return result
 }
 
-func shellArguments(_ string) []string {
-	if runtime.GOOS != "windows" {
-		return []string{"-l"}
+func (m *Manager) SetRoot(root string) {
+	m.rootMu.Lock()
+	m.root = root
+	m.rootMu.Unlock()
+}
+
+func (m *Manager) rootPath() string {
+	m.rootMu.RLock()
+	defer m.rootMu.RUnlock()
+	return m.root
+}
+
+func (m *Manager) resolveProfile(id string) Profile {
+	if len(m.profiles) == 0 {
+		return Profile{ID: "custom", Name: "Shell", Path: m.shell}
 	}
-	return nil
+	if id != "" {
+		for _, profile := range m.profiles {
+			if profile.ID == id {
+				return profile
+			}
+		}
+	}
+	for _, profile := range m.profiles {
+		if profile.Default {
+			return profile
+		}
+	}
+	return m.profiles[0]
 }

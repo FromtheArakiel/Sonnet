@@ -126,6 +126,60 @@ func TestWriteConflictIncludesCurrentMetadata(t *testing.T) {
 	}
 }
 
+func TestOpenLocalFileAndFolderAtRuntime(t *testing.T) {
+	initialRoot := t.TempDir()
+	secondRoot := t.TempDir()
+	targetPath := filepath.Join(secondRoot, "opened.txt")
+	if err := os.WriteFile(targetPath, []byte("opened from runtime switch\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := workspacepkg.Open(initialRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, err := serverpkg.New(serverpkg.Config{
+		Workspace: workspace,
+		Token:     "secret",
+		Version:   "test",
+		StateDir:  t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	response := performJSON(t, app, http.MethodPost, "/api/workspace/open", map[string]any{
+		"path": targetPath,
+	})
+	if response.Code != http.StatusOK {
+		t.Fatalf("open file status = %d: %s", response.Code, response.Body.String())
+	}
+	snapshot := app.EditorSnapshot()
+	if snapshot.Active != "opened.txt" || len(snapshot.Tabs) != 1 {
+		t.Fatalf("opened-file session = %#v", snapshot)
+	}
+	response = performJSON(t, app, http.MethodGet, "/api/files?path=opened.txt", nil)
+	if response.Code != http.StatusOK || !bytes.Contains(response.Body.Bytes(), []byte("runtime switch")) {
+		t.Fatalf("switched workspace file response = %d: %s", response.Code, response.Body.String())
+	}
+
+	response = performJSON(t, app, http.MethodPost, "/api/workspace/open", map[string]any{
+		"path": initialRoot,
+	})
+	if response.Code != http.StatusOK {
+		t.Fatalf("open folder status = %d: %s", response.Code, response.Body.String())
+	}
+	session := performJSON(t, app, http.MethodGet, "/api/session", nil)
+	var sessionPayload struct {
+		Workspace string `json:"workspace"`
+	}
+	if err := json.Unmarshal(session.Body.Bytes(), &sessionPayload); err != nil {
+		t.Fatal(err)
+	}
+	if session.Code != http.StatusOK || sessionPayload.Workspace != initialRoot {
+		t.Fatalf("session did not switch folder: %d %#v", session.Code, sessionPayload)
+	}
+}
+
 func TestServeStopsWhileEventStreamIsOpen(t *testing.T) {
 	root := t.TempDir()
 	workspace, err := workspacepkg.Open(root)

@@ -1,7 +1,17 @@
 import * as monaco from "monaco-editor";
-import { TerminalSession } from "./terminal.js";
+import "@vscode/codicons/dist/codicon.css";
 import { ProjectSearch } from "./search.js";
 import { QuickOpen } from "./quick-open.js";
+import { CommandPalette } from "./command-palette.js";
+import { Dialogs } from "./dialogs.js";
+import { registerGradleGroovy } from "./gradle-language.js";
+import { fileIconName, languageName } from "./file-types.js";
+import { buildCommandList, menuDefinitions } from "./menu-config.js";
+import { TerminalController } from "./terminal-controller.js";
+import { executeWorkbenchCommand } from "./workbench-commands.js";
+import { WorkbenchLayout } from "./workbench-layout.js";
+import { ExplorerController } from "./explorer-controller.js";
+import { MenubarController } from "./menubar-controller.js";
 import "katex/dist/katex.min.css";
 import "highlight.js/styles/github-dark-dimmed.css";
 import "./styles.css";
@@ -23,6 +33,7 @@ globalThis.MonacoEnvironment = {
     return new Worker(new URL("./workers/editor.js", import.meta.url), { type: "module" });
   },
 };
+registerGradleGroovy(monaco);
 
 class ApiError extends Error {
   constructor(message, status, payload) {
@@ -62,6 +73,7 @@ const elements = {
   welcome: requiredElement("#welcome"),
   editor: requiredElement("#editor"),
   editors: requiredElement(".editors"),
+  sidebar: requiredElement(".sidebar"),
   previewShell: requiredElement("#preview-shell"),
   preview: requiredElement("#preview"),
   toc: requiredElement("#markdown-toc"),
@@ -88,9 +100,25 @@ const elements = {
   exitCompare: requiredButton("#exit-compare"),
   quickOpenInput: /** @type {HTMLInputElement} */ (requiredElement("#quick-open-input")),
   quickOpenResults: requiredElement("#quick-open-results"),
+  commandPalette: requiredElement("#command-palette"),
+  commandPaletteInput: /** @type {HTMLInputElement} */ (requiredElement("#command-palette-input")),
+  commandPaletteResults: requiredElement("#command-palette-results"),
+  menubarPopover: requiredElement("#menubar-popover"),
+  breadcrumbs: requiredElement("#breadcrumbs"),
+  terminalCurrentProfile: requiredElement("#terminal-current-profile"),
+  maximizePanel: requiredButton("#maximize-panel"),
+  killTerminal: requiredButton("#kill-terminal"),
+  toastRegion: requiredElement("#toast-region"),
+  splitEditorButton: requiredButton("#split-editor-button"),
+  splitEditorShell: requiredElement("#split-editor-shell"),
+  splitEditor: requiredElement("#split-editor"),
+  sidebarResizer: requiredElement("#sidebar-resizer"),
+  panelResizer: requiredElement("#panel-resizer"),
+  app: requiredElement("#app"),
 };
 const scrollSync = /** @type {HTMLInputElement} */ (requiredElement("#scroll-sync"));
 const compareLayout = /** @type {HTMLSelectElement} */ (requiredElement("#compare-layout"));
+const dialogs = new Dialogs();
 
 let session;
 let editorState = {
@@ -103,31 +131,40 @@ let editorState = {
     comparePath: "",
     compareLayout: "split",
     terminalHeight: 245,
+    panelVisible: false,
+    sidebarWidth: 300,
+    editorSplit: false,
+    secondaryPath: "",
+    welcomeClosed: false,
+    welcomeActive: true,
   },
   recent: [],
 };
 let currentDocument = null;
 let editor;
+const paneEditors = [undefined, undefined];
+const paneDocuments = [null, null];
+let activePane = 0;
+let splitEnabled = false;
 let previewRenderer;
 let previewRendererPromise;
 let diffEditor;
 let compareDocument;
 let quickOpen;
 let projectSearch;
-let terminalSessions = [];
-let activeTerminalId = 0;
-let nextTerminalId = 1;
-let terminalResizeTimer;
-let selectedPath = "";
-let draggedPath = "";
+let terminalController;
+let commandPalette;
+let workbenchLayout;
+let wordWrapEnabled = false;
+let editorFontSize = 14;
+let menubarController;
 let cursorStatus = "";
 let externalConflict = null;
 let syncingScroll = false;
 let treeRefreshTimer;
 let diskSyncTimer;
 let previewTimer;
-const expandedPaths = new Set();
-const directoryPanes = new WeakMap();
+let explorerController;
 const dirty = () =>
   Boolean(currentDocument && currentDocument.model.getAlternativeVersionId() !== currentDocument.savedVersion);
 
@@ -150,6 +187,24 @@ async function request(path, options = {}) {
   return payload;
 }
 
+function normalizeEditorState(value) {
+  return {
+    ...value,
+    tabs: Array.isArray(value?.tabs) ? value.tabs : [],
+    openHistory: Array.isArray(value?.openHistory) ? value.openHistory : [],
+    recent: Array.isArray(value?.recent) ? value.recent : [],
+    settings: { ...editorState.settings, ...(value?.settings || {}) },
+  };
+}
+
+function renderRecentWorkspaces() {
+  const recent = editorState.recent
+    ?.filter((entry) => entry.path !== session.workspace)
+    .slice(0, 3)
+    .map((entry) => entry.name);
+  elements.recentWorkspaces.textContent = recent?.length ? `最近工作区：${recent.join(" · ")}` : "";
+}
+
 async function initialize() {
   session = await fetch("/api/session").then(async (response) => {
     if (!response.ok) {
@@ -157,19 +212,48 @@ async function initialize() {
     }
     return response.json();
   });
-  editorState = {
-    ...session.editor,
-    tabs: Array.isArray(session.editor?.tabs) ? session.editor.tabs : [],
-    openHistory: Array.isArray(session.editor?.openHistory) ? session.editor.openHistory : [],
-    recent: Array.isArray(session.editor?.recent) ? session.editor.recent : [],
-    settings: session.editor?.settings || editorState.settings,
-  };
+  terminalController = new TerminalController({
+    hosts: elements.terminalHosts,
+    tabs: elements.terminalTabs,
+    currentProfile: elements.terminalCurrentProfile,
+    addButton: elements.addTerminal,
+    killButton: elements.killTerminal,
+    dialogs,
+    getToken: () => session.token,
+    reveal: () => showTerminalPanel(false, false),
+    onStatus: setStatus,
+  });
+  try {
+    terminalController.setProfiles((await request("/api/terminal/shells")).shells || []);
+  } catch {
+    terminalController.setProfiles([]);
+  }
+  workbenchLayout = new WorkbenchLayout({
+    app: elements.app,
+    panel: elements.terminalPanel,
+    sidebar: elements.sidebar,
+    sidebarResizer: elements.sidebarResizer,
+    panelResizer: elements.panelResizer,
+    maximizeButton: elements.maximizePanel,
+    getSettings: () => editorState.settings,
+    updateSettings: (patch, persist) => {
+      editorState.settings = { ...editorState.settings, ...patch };
+      if (persist) {
+        void persistEditorState({ settings: editorState.settings }).catch((error) =>
+          setStatus(errorMessage(error), true),
+        );
+      }
+    },
+    ensureTerminalContent: () => terminalController.ensureActive(),
+  });
+  editorState = normalizeEditorState(session.editor);
   elements.workspaceName.textContent = `${session.name} — Sonnet`;
   elements.workspaceCaption.textContent = session.name;
   elements.workspaceCaption.title = session.workspace;
   elements.welcomeWorkspacePath.textContent = session.workspace;
   elements.statusMessage.textContent = `Sonnet ${session.version} · ${session.workspace}`;
   compareLayout.value = editorState.settings.compareLayout || "split";
+  applySidebarWidth();
   applyTerminalHeight();
   quickOpen = new QuickOpen(
     elements.quickOpenInput,
@@ -183,21 +267,49 @@ async function initialize() {
   projectSearch = new ProjectSearch(elements.searchView, () => session.token, (filePath, line) => {
     void openFileAtLine(filePath, line);
   });
-  const recent = editorState.recent
-    ?.filter((entry) => entry.path !== session.workspace)
-    .slice(0, 3)
-    .map((entry) => entry.name);
-  elements.recentWorkspaces.textContent = recent?.length ? `最近工作区：${recent.join(" · ")}` : "";
+  commandPalette = new CommandPalette(
+    elements.commandPalette,
+    elements.commandPaletteInput,
+    elements.commandPaletteResults,
+    (command) => void executeCommand(command.id),
+  );
+  menubarController = new MenubarController(
+    elements.menubarPopover,
+    (command) => void executeCommand(command),
+  );
+  explorerController = new ExplorerController({
+    tree: elements.tree,
+    request,
+    onOpenFile: (path, row) => openDocument(path, row),
+    onRename: () => void renameSelection(),
+    onDelete: () => void deleteSelection(),
+    onMove: (from, to) => void movePath(from, to),
+    canCompare: (entry) => Boolean(currentDocument && !entry.isDir && entry.path !== currentDocument.path),
+    onCompare: (path) => void enterCompare(path),
+    onError: (error) => setStatus(errorMessage(error), true),
+  });
+  renderRecentWorkspaces();
   scrollSync.checked = editorState.settings.scrollSync !== false;
   bindEvents();
-  await loadTree();
+  await explorerController.load();
   subscribeEvents();
   renderTabs();
-  if (editorState.active) {
+  if (editorState.active && !(editorState.settings.welcomeActive && !editorState.settings.welcomeClosed)) {
     await openDocument(editorState.active, null, false);
+  }
+  if (
+    editorState.settings.editorSplit &&
+    editorState.settings.secondaryPath &&
+    currentDocument
+  ) {
+    await enableEditorSplit(editorState.settings.secondaryPath, false);
+    await switchActivePane(0);
   }
   if (editorState.active && editorState.settings.comparePath) {
     await enterCompare(editorState.settings.comparePath, false);
+  }
+  if (editorState.settings.panelVisible) {
+    showTerminalPanel(false);
   }
 }
 
@@ -217,23 +329,59 @@ async function persistEditorState(update) {
 
 function renderTabs() {
   elements.tabbar.replaceChildren();
-  if (!editorState.tabs.length) {
+  if (!editorState.settings.welcomeClosed) {
+    const welcomeTab = document.createElement("div");
+    const welcomeActive = editorState.settings.welcomeActive && !editorState.settings.welcomeClosed;
+    welcomeTab.className = `tab welcome-tab${welcomeActive ? " active" : ""}`;
+    welcomeTab.setAttribute("role", "tab");
+    welcomeTab.setAttribute("aria-selected", String(welcomeActive));
+    welcomeTab.tabIndex = 0;
+    const logo = document.createElement("img");
+    logo.className = "tab-file-icon tab-sonnet-icon";
+    logo.src = "/favicon.svg";
+    logo.alt = "";
+    const name = document.createElement("span");
+    name.className = "tab-name";
+    name.textContent = "欢迎";
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "tab-close";
+    close.title = "关闭欢迎页";
+    close.textContent = "×";
+    close.addEventListener("click", (event) => {
+      event.stopPropagation();
+      void closeWelcomeTab();
+    });
+    welcomeTab.addEventListener("click", () => void activateWelcomeTab());
+    welcomeTab.append(logo, name, close);
+    elements.tabbar.append(welcomeTab);
+  }
+  if (!editorState.tabs.length && editorState.settings.welcomeClosed) {
     const placeholder = document.createElement("div");
     placeholder.className = "tab-placeholder";
     placeholder.textContent = "未打开文件";
     elements.tabbar.append(placeholder);
-    return;
   }
   for (const filePath of editorState.tabs) {
     const tab = document.createElement("div");
-    tab.className = `tab${filePath === editorState.active ? " active" : ""}`;
+    const active =
+      !editorState.settings.welcomeActive &&
+      filePath === (currentDocument?.path || editorState.active);
+    tab.className = `tab${active ? " active" : ""}`;
     tab.setAttribute("role", "tab");
     tab.setAttribute("aria-selected", String(filePath === editorState.active));
     tab.title = filePath;
     tab.tabIndex = 0;
 
     const dot = document.createElement("span");
-    dot.className = `tab-dot${dirty() && currentDocument?.path === filePath ? " dirty" : ""}`;
+    const fileDirty = paneDocuments.some(
+      (documentValue) =>
+        documentValue?.path === filePath &&
+        documentValue.model.getAlternativeVersionId() !== documentValue.savedVersion,
+    );
+    dot.className = `tab-dot${fileDirty ? " dirty" : ""}`;
+    const icon = document.createElement("span");
+    icon.className = `tab-file-icon codicon ${fileIconName(filePath.split("/").pop() || "")}`;
     const name = document.createElement("span");
     name.className = "tab-name";
     name.textContent = filePath.split("/").pop() || filePath;
@@ -259,14 +407,84 @@ function renderTabs() {
         void closeTab(filePath);
       }
     });
-    tab.append(dot, name, close);
+    tab.append(icon, name, dot, close);
     elements.tabbar.append(tab);
   }
 }
 
-async function closeTab(filePath) {
-  if (currentDocument?.path === filePath && dirty() && !confirm(`“${filePath}”有未保存的更改，仍要关闭吗？`)) {
+function updateWelcomeVisibility() {
+  const show = Boolean(
+    editorState.settings.welcomeActive &&
+    !editorState.settings.welcomeClosed &&
+    !currentDocument,
+  );
+  elements.welcome.hidden = !show;
+  if (show) {
+    elements.editor.hidden = true;
+    elements.previewShell.hidden = true;
+    elements.diffShell.hidden = true;
+    elements.splitEditorShell.hidden = true;
+  }
+}
+
+async function activateWelcomeTab() {
+  if (editorState.settings.welcomeClosed) {
     return;
+  }
+  if (compareDocument) {
+    await exitCompare(false);
+  }
+  editorState.settings.welcomeActive = true;
+  elements.welcome.hidden = false;
+  elements.editor.hidden = true;
+  elements.previewShell.hidden = true;
+  elements.diffShell.hidden = true;
+  elements.splitEditorShell.hidden = true;
+  try {
+    await persistEditorState({
+      settings: { ...editorState.settings, welcomeActive: true },
+    });
+  } catch (error) {
+    setStatus(errorMessage(error), true);
+  }
+}
+
+async function closeWelcomeTab() {
+  editorState.settings.welcomeClosed = true;
+  editorState.settings.welcomeActive = false;
+  try {
+    await persistEditorState({
+      settings: {
+        ...editorState.settings,
+        welcomeClosed: true,
+        welcomeActive: false,
+      },
+    });
+  } catch (error) {
+    setStatus(errorMessage(error), true);
+  }
+  if (currentDocument) {
+    applyMarkdownLayout();
+    editor?.focus();
+  } else {
+    elements.welcome.hidden = true;
+    if (editorState.active) {
+      await openDocument(editorState.active, null, false);
+    }
+  }
+}
+
+async function closeTab(filePath) {
+  if (currentDocument?.path === filePath && dirty()) {
+    const confirmed = await dialogs.confirm({
+      title: "关闭编辑器",
+      message: `“${filePath}”有未保存的更改。关闭后这些更改将丢失。`,
+      confirmLabel: "不保存并关闭",
+      danger: true,
+    });
+    if (!confirmed) {
+      return;
+    }
   }
   const tabs = editorState.tabs.filter((value) => value !== filePath);
   let active = editorState.active;
@@ -277,7 +495,15 @@ async function closeTab(filePath) {
   try {
     await persistEditorState({ tabs, active });
     if (currentDocument?.path === filePath) {
-      clearCurrentDocument();
+      if (splitEnabled && activePane === 1) {
+        clearPaneDocument(1);
+        await disableEditorSplit(false);
+      } else {
+        clearCurrentDocument();
+        if (splitEnabled && paneDocuments[1]) {
+          await switchActivePane(1);
+        }
+      }
     }
     if (active) {
       await openDocument(active, null, false);
@@ -287,16 +513,40 @@ async function closeTab(filePath) {
   }
 }
 
-async function openDocument(filePath, row = null, persist = true) {
-  if (currentDocument?.path === filePath) {
+async function openDocument(filePath, row = null, persist = true, paneOverride = null) {
+  const targetPane = paneOverride ?? (splitEnabled ? activePane : 0);
+  const paneDocument = paneDocuments[targetPane];
+  if (paneDocument?.path === filePath) {
+    await switchActivePane(targetPane);
+    if (editorState.settings.welcomeActive) {
+      editorState.settings.welcomeActive = false;
+      elements.welcome.hidden = true;
+      applyMarkdownLayout();
+      if (persist) {
+        await persistEditorState({
+          settings: { ...editorState.settings, welcomeActive: false },
+        }).catch((error) => setStatus(errorMessage(error), true));
+      }
+    }
     if (compareDocument) {
       await exitCompare();
     }
     editor?.focus();
     return;
   }
-  if (dirty() && !confirm(`“${currentDocument.path}”有未保存的更改，仍要打开其他文件吗？`)) {
-    return;
+  const paneIsDirty =
+    paneDocument &&
+    paneDocument.model.getAlternativeVersionId() !== paneDocument.savedVersion;
+  if (paneIsDirty) {
+    const confirmed = await dialogs.confirm({
+      title: "切换编辑器",
+      message: `“${paneDocument.path}”有未保存的更改，仍要打开其他文件吗？`,
+      confirmLabel: "放弃并打开",
+      danger: true,
+    });
+    if (!confirmed) {
+      return;
+    }
   }
   try {
     const documentValue = await request(`/api/files?path=${encodeURIComponent(filePath)}`);
@@ -304,10 +554,19 @@ async function openDocument(filePath, row = null, persist = true) {
       setStatus(`“${filePath}”是二进制文件，不能在文本编辑器中打开`, true);
       return;
     }
-    ensureEditor();
-    clearCurrentDocument();
-    const uri = monaco.Uri.parse(`sonnet:///workspace/${encodeFilePath(documentValue.path)}`);
-    const model = monaco.editor.createModel(documentValue.content, undefined, uri);
+    const instance = ensureEditor(targetPane);
+    const previous = paneDocuments[targetPane];
+    instance.setModel(null);
+    previous?.model.dispose();
+    paneDocuments[targetPane] = null;
+    activePane = targetPane;
+    editor = instance;
+    const uriRoot = targetPane === 1 ? "split" : "workspace";
+    const model = monaco.editor.createModel(
+      documentValue.content,
+      undefined,
+      monaco.Uri.parse(`sonnet:///${uriRoot}/${encodeFilePath(documentValue.path)}`),
+    );
     currentDocument = {
       path: documentValue.path,
       revision: documentValue.revision,
@@ -316,28 +575,41 @@ async function openDocument(filePath, row = null, persist = true) {
       lineEnding: documentValue.lineEnding,
       model,
     };
+    paneDocuments[targetPane] = currentDocument;
     editor.setModel(model);
     editor.updateOptions({ readOnly: false });
 
-    selectedPath = documentValue.path;
-    if (row) {
-      selectedPath = documentValue.path;
-    }
-    updateTreeSelection();
+    explorerController?.select(documentValue.path);
     elements.welcome.hidden = true;
+    editorState.settings.welcomeActive = false;
+    elements.editor.hidden = false;
+    elements.splitEditorShell.hidden = !splitEnabled;
+    elements.editor.style.display = "";
     elements.saveButton.disabled = false;
     elements.compareButton.disabled = false;
     const markdown = isMarkdown(documentValue.path);
-    elements.previewButton.disabled = !markdown;
+    elements.previewButton.disabled = !markdown || splitEnabled;
     hideExternalNotice();
     updateDirtyState();
     applyMarkdownLayout();
+    renderBreadcrumbs();
     await maybeRenderMarkdown();
     if (persist) {
       const tabs = editorState.tabs.includes(documentValue.path)
         ? editorState.tabs
         : [...editorState.tabs, documentValue.path];
-      await persistEditorState({ tabs, active: documentValue.path });
+      await persistEditorState({
+        tabs,
+        active: documentValue.path,
+        settings: {
+          ...editorState.settings,
+          welcomeActive: false,
+          secondaryPath:
+            splitEnabled && activePane === 1
+              ? documentValue.path
+              : editorState.settings.secondaryPath,
+        },
+      });
     }
     editor.focus();
   } catch (error) {
@@ -345,41 +617,74 @@ async function openDocument(filePath, row = null, persist = true) {
   }
 }
 
+function clearPaneDocument(pane = activePane) {
+  const oldDocument = paneDocuments[pane];
+  const instance = paneEditors[pane];
+  instance?.setModel(null);
+  oldDocument?.model.dispose();
+  paneDocuments[pane] = null;
+  if (activePane === pane) {
+    currentDocument = null;
+  }
+}
+
 function clearCurrentDocument() {
   disposeCompareView();
-  const oldModel = currentDocument?.model;
+  clearPaneDocument(activePane);
   currentDocument = null;
   externalConflict = null;
   elements.externalNotice.hidden = true;
-  if (editor) {
-    editor.setModel(null);
-  }
-  oldModel?.dispose();
   elements.editor.hidden = true;
   elements.editor.style.display = "";
   elements.previewShell.hidden = true;
-  elements.welcome.hidden = false;
+  if (!editorState.tabs.length && !editorState.settings.welcomeClosed) {
+    editorState.settings.welcomeActive = true;
+  }
   elements.saveButton.disabled = true;
   elements.compareButton.disabled = true;
   elements.previewButton.disabled = true;
   updateDirtyState();
   updateFormatStatus();
+  renderBreadcrumbs();
+  updateWelcomeVisibility();
+}
+
+function clearAllDocuments() {
+  disposeCompareView();
+  for (let pane = 0; pane < paneDocuments.length; pane++) {
+    clearPaneDocument(pane);
+  }
+  currentDocument = null;
+  activePane = 0;
+  splitEnabled = false;
+  editorState.settings.editorSplit = false;
+  editorState.settings.secondaryPath = "";
+  editor = paneEditors[0];
+  elements.editor.hidden = true;
+  elements.splitEditorShell.hidden = true;
+  elements.editors.classList.remove("editor-pane-split");
+  elements.splitEditorButton.classList.remove("checked");
+  elements.previewShell.hidden = true;
+  elements.diffShell.hidden = true;
 }
 
 function encodeFilePath(value) {
   return value.split("/").map(encodeURIComponent).join("/");
 }
 
-function ensureEditor() {
-  if (editor) {
-    return;
+function ensureEditor(pane = activePane) {
+  if (paneEditors[pane]) {
+    if (pane === activePane) {
+      editor = paneEditors[pane];
+    }
+    return paneEditors[pane];
   }
-  editor = monaco.editor.create(elements.editor, {
+  const container = pane === 0 ? elements.editor : elements.splitEditor;
+  const instance = monaco.editor.create(container, {
     model: null,
     theme: "vs-dark",
     automaticLayout: true,
     fontFamily: '"Cascadia Mono", Consolas, "Courier New", monospace',
-    fontSize: 14,
     lineHeight: 22,
     minimap: { enabled: true, scale: 1 },
     padding: { top: 8 },
@@ -388,27 +693,140 @@ function ensureEditor() {
     bracketPairColorization: { enabled: true },
     guides: { bracketPairs: "active", indentation: true },
     suggest: { showSnippets: true },
+    wordWrap: wordWrapEnabled ? "on" : "off",
+    fontSize: editorFontSize,
   });
-  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => void saveDocument());
-  editor.onDidChangeModelContent(() => {
-    if (!currentDocument) {
+  paneEditors[pane] = instance;
+  if (pane === activePane) {
+    editor = instance;
+  }
+  instance.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => void saveDocument());
+  instance.onDidChangeModelContent(() => {
+    if (!paneDocuments[pane]) {
       return;
     }
-    updateDirtyState();
-    if (isMarkdown(currentDocument.path)) {
+    if (activePane === pane) {
+      updateDirtyState();
+    } else {
+      renderTabs();
+    }
+    if (activePane === pane && isMarkdown(paneDocuments[pane].path)) {
       clearTimeout(previewTimer);
       previewTimer = setTimeout(() => void maybeRenderMarkdown(), 140);
     }
   });
-  editor.onDidChangeCursorPosition(({ position }) => {
-    cursorStatus = `行 ${position.lineNumber}，列 ${position.column}`;
-    updateFormatStatus();
+  instance.onDidChangeCursorPosition(({ position }) => {
+    if (activePane === pane) {
+      cursorStatus = `行 ${position.lineNumber}，列 ${position.column}`;
+      updateFormatStatus();
+    }
   });
-  editor.onDidScrollChange(() => {
-    if (!syncingScroll && editorState.settings.scrollSync && previewShellVisible()) {
+  instance.onDidScrollChange(() => {
+    if (activePane === pane && !syncingScroll && editorState.settings.scrollSync && previewShellVisible()) {
       syncEditorToPreview();
     }
   });
+  instance.onDidFocusEditorWidget(() => switchActivePane(pane));
+  return instance;
+}
+
+async function switchActivePane(pane) {
+  if (!paneEditors[pane] || (pane === 1 && !splitEnabled)) {
+    return;
+  }
+  activePane = pane;
+  editor = paneEditors[pane];
+  currentDocument = paneDocuments[pane];
+  elements.editor.classList.toggle("active-pane", pane === 0);
+  elements.splitEditor.classList.toggle("active-pane", pane === 1);
+  if (currentDocument) {
+    editorState.settings.welcomeActive = false;
+    elements.welcome.hidden = true;
+    explorerController?.select(currentDocument.path);
+    cursorStatus = "";
+    updateDirtyState();
+    updateFormatStatus();
+    renderBreadcrumbs();
+    applyMarkdownLayout();
+  }
+}
+
+async function enableEditorSplit(secondaryPath = "", persist = true) {
+  if (splitEnabled || !currentDocument) {
+    return;
+  }
+  if (compareDocument) {
+    await exitCompare(false);
+  }
+  const targetPath = secondaryPath || currentDocument.path;
+  splitEnabled = true;
+  elements.editors.classList.add("editor-pane-split");
+  elements.splitEditorShell.hidden = false;
+  elements.splitEditorButton.classList.add("checked");
+  elements.splitEditorButton.title = "关闭拆分编辑器";
+  ensureEditor(1);
+  await openDocument(targetPath, null, false, 1);
+  if (persist) {
+    await persistEditorState({
+      settings: {
+        ...editorState.settings,
+        editorSplit: true,
+        secondaryPath: targetPath,
+      },
+    }).catch((error) => setStatus(errorMessage(error), true));
+  }
+}
+
+async function disableEditorSplit(persist = true) {
+  if (!splitEnabled) {
+    return;
+  }
+  const secondary = paneDocuments[1];
+  if (
+    secondary &&
+    secondary.model.getAlternativeVersionId() !== secondary.savedVersion
+  ) {
+    const confirmed = await dialogs.confirm({
+      title: "关闭拆分编辑器",
+      message: `右侧“${secondary.path}”有未保存的更改，关闭后会丢失。`,
+      confirmLabel: "不保存并关闭",
+      danger: true,
+    });
+    if (!confirmed) {
+      return;
+    }
+  }
+  clearPaneDocument(1);
+  splitEnabled = false;
+  activePane = 0;
+  currentDocument = paneDocuments[0];
+  editor = paneEditors[0];
+  elements.editors.classList.remove("editor-pane-split");
+  elements.splitEditorShell.hidden = true;
+  elements.splitEditorButton.classList.remove("checked");
+  elements.splitEditorButton.title = "拆分编辑器";
+  applyMarkdownLayout();
+  updateDirtyState();
+  updateFormatStatus();
+  renderBreadcrumbs();
+  editor?.focus();
+  if (persist) {
+    await persistEditorState({
+      settings: {
+        ...editorState.settings,
+        editorSplit: false,
+        secondaryPath: "",
+      },
+    }).catch((error) => setStatus(errorMessage(error), true));
+  }
+}
+
+async function toggleEditorSplit() {
+  if (splitEnabled) {
+    await disableEditorSplit();
+  } else {
+    await enableEditorSplit();
+  }
 }
 
 function ensureDiffEditor() {
@@ -454,8 +872,9 @@ async function enterCompare(filePath, persist = true) {
     elements.editor.hidden = true;
     elements.previewShell.hidden = true;
     elements.diffShell.hidden = false;
+    elements.splitEditorShell.hidden = true;
     elements.compareLabel.textContent = `${documentValue.path} ↔ ${currentDocument.path}`;
-    elements.compareButton.textContent = "退出比较";
+    elements.compareButton.title = "退出比较";
     elements.previewButton.disabled = true;
     if (persist) {
       await persistEditorState({
@@ -477,7 +896,7 @@ function disposeCompareView() {
   compareDocument?.model.dispose();
   compareDocument = null;
   elements.diffShell.hidden = true;
-  elements.compareButton.textContent = "比较";
+  elements.compareButton.title = "比较文件";
   if (currentDocument) {
     elements.previewButton.disabled = !isMarkdown(currentDocument.path);
   }
@@ -509,7 +928,12 @@ async function chooseCompareTarget() {
     await exitCompare();
     return;
   }
-  const candidate = prompt("输入要比较的工作区文件路径", "");
+  const candidate = await dialogs.prompt({
+    title: "选择比较文件",
+    label: "工作区相对路径",
+    placeholder: "例如：docs/guide.md",
+    confirmLabel: "开始比较",
+  });
   if (candidate?.trim()) {
     await enterCompare(candidate.trim().replaceAll("\\", "/"));
   }
@@ -551,21 +975,66 @@ async function saveDocument(overrideRevision = null) {
 }
 
 function updateDirtyState() {
-  elements.saveButton.textContent = dirty() ? "保存 *" : "保存";
+  elements.saveButton.classList.toggle("dirty", dirty());
+  elements.saveButton.title = dirty() ? "保存当前文件（有未保存更改）" : "保存 (Ctrl+S)";
   renderTabs();
 }
 
 function updateFormatStatus() {
   if (!currentDocument) {
-    elements.editorStatus.textContent = "";
+    elements.editorStatus.replaceChildren();
     return;
   }
-  const format = `${currentDocument.encoding.toUpperCase()} · ${currentDocument.lineEnding.toUpperCase()}`;
-  elements.editorStatus.textContent = [cursorStatus, format].filter(Boolean).join("  |  ");
+  elements.editorStatus.replaceChildren();
+  const add = (text, title, extraClass = "") => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `status-item ${extraClass}`.trim();
+    button.textContent = text;
+    button.title = title;
+    button.addEventListener("click", () => void dialogs.unsupported(title));
+    elements.editorStatus.append(button);
+  };
+  if (cursorStatus) {
+    add(cursorStatus.replace("行 ", "Ln ").replace("，列 ", ", Col "), "转到行/列");
+  }
+  add("空格: 2", "选择缩进");
+  add(currentDocument.encoding.toUpperCase(), "选择编码");
+  add(currentDocument.lineEnding.toUpperCase(), "选择行尾序列");
+  add(languageName(currentDocument.path), "选择语言模式");
 }
 
 function isMarkdown(filePath) {
   return /\.mdx?$/i.test(filePath);
+}
+
+function renderBreadcrumbs() {
+  elements.breadcrumbs.replaceChildren();
+  const addItem = (text, icon = "") => {
+    const item = document.createElement("span");
+    item.className = "breadcrumb-item";
+    if (icon) {
+      const codicon = document.createElement("span");
+      codicon.className = `codicon ${icon}`;
+      item.append(codicon);
+    }
+    const label = document.createElement("span");
+    label.textContent = text;
+    item.append(label);
+    elements.breadcrumbs.append(item);
+  };
+  addItem(session?.name || "工作区", "codicon-folder-opened");
+  if (!currentDocument) {
+    const hint = document.createElement("span");
+    hint.className = "breadcrumb-hint";
+    hint.textContent = "暂无打开的编辑器";
+    elements.breadcrumbs.append(hint);
+    return;
+  }
+  const parts = currentDocument.path.split("/");
+  for (let index = 0; index < parts.length; index++) {
+    addItem(parts[index], index === parts.length - 1 ? "codicon-symbol-file" : "codicon-folder");
+  }
 }
 
 function previewShellVisible() {
@@ -579,12 +1048,21 @@ function applyMarkdownLayout() {
   if (compareDocument) {
     return;
   }
+  if (splitEnabled) {
+    elements.editors.classList.remove("split");
+    elements.editor.hidden = false;
+    elements.editor.style.display = "";
+    elements.previewShell.hidden = true;
+    elements.splitEditorShell.hidden = false;
+    elements.previewButton.disabled = true;
+    return;
+  }
   if (!isMarkdown(currentDocument.path)) {
     elements.editor.hidden = false;
     elements.editor.style.display = "";
     elements.previewShell.hidden = true;
     elements.editors.classList.remove("split");
-    elements.previewButton.textContent = "预览";
+    elements.previewButton.title = "Markdown 预览";
     return;
   }
   const layout = editorState.settings.markdownLayout || "editor";
@@ -592,7 +1070,8 @@ function applyMarkdownLayout() {
   elements.editor.hidden = layout === "preview";
   elements.editor.style.display = "";
   elements.previewShell.hidden = layout === "editor";
-    elements.previewButton.textContent = layout === "editor" ? "分栏预览" : layout === "split" ? "纯预览" : "返回源码";
+  elements.previewButton.title =
+    layout === "editor" ? "打开 Markdown 分栏预览" : layout === "split" ? "切换到纯预览" : "返回 Markdown 源码";
 }
 
 async function cyclePreviewLayout() {
@@ -685,219 +1164,15 @@ function syncPreviewToEditor() {
   }
 }
 
-async function loadTree() {
-  elements.tree.replaceChildren();
-  try {
-    const children = await createTreeEntries("", 0);
-    if (!children.length) {
-      const empty = document.createElement("div");
-      empty.className = "tree-empty";
-      empty.textContent = "此文件夹为空";
-      elements.tree.append(empty);
-    } else {
-      elements.tree.append(...children);
-    }
-    updateTreeSelection();
-  } catch (error) {
-    setStatus(errorMessage(error), true);
-  }
-}
-
-async function createTreeEntries(relativePath, depth) {
-  const result = await request(`/api/workspace/tree?path=${encodeURIComponent(relativePath)}`);
-  const fragment = [];
-  for (const entry of result.entries) {
-    const row = document.createElement("button");
-    row.type = "button";
-    row.className = "tree-row";
-    row.dataset.path = entry.path;
-    row.dataset.dir = String(entry.isDir);
-    row.draggable = true;
-    row.style.paddingLeft = `${7 + depth * 13}px`;
-    row.title = entry.path;
-
-    const chevron = document.createElement("span");
-    chevron.className = "tree-chevron";
-    const icon = document.createElement("span");
-    icon.className = "tree-icon";
-    icon.textContent = entry.isDir ? "▱" : "◇";
-    const name = document.createElement("span");
-    name.className = "tree-name";
-    name.textContent = entry.name;
-    row.append(chevron, icon, name);
-    fragment.push(row);
-    bindTreeRow(row, entry);
-
-    if (entry.isDir) {
-      const children = document.createElement("div");
-      children.className = "tree-children";
-      children.style.display = "none";
-      fragment.push(children);
-      const pane = {
-        children,
-        chevron,
-        loaded: false,
-        loading: false,
-        depth,
-        entry,
-      };
-      directoryPanes.set(row, pane);
-      if (expandedPaths.has(entry.path)) {
-        pane.children.style.display = "block";
-        pane.children.classList.add("open");
-        chevron.textContent = "⌄";
-        pane.loaded = true;
-        const nested = await createTreeEntries(entry.path, depth + 1);
-        children.append(...nested);
-      } else {
-        chevron.textContent = "›";
-      }
-    }
-  }
-  return fragment;
-}
-
-function bindTreeRow(row, entry) {
-  row.addEventListener("click", async () => {
-    selectedPath = entry.path;
-    updateTreeSelection();
-    if (!entry.isDir) {
-      await openDocument(entry.path, row);
-      return;
-    }
-    const pane = directoryPanes.get(row);
-    if (!pane) {
-      return;
-    }
-    const opening = expandedPaths.has(entry.path);
-    if (opening) {
-      expandedPaths.delete(entry.path);
-      pane.children.classList.remove("open");
-      pane.children.style.display = "none";
-      pane.chevron.textContent = "›";
-    } else {
-      expandedPaths.add(entry.path);
-      pane.children.classList.add("open");
-      pane.children.style.display = "block";
-      pane.chevron.textContent = "⌄";
-      if (!pane.loaded && !pane.loading) {
-        pane.loading = true;
-        try {
-          const nested = await createTreeEntries(entry.path, pane.depth + 1);
-          pane.children.append(...nested);
-          pane.loaded = true;
-        } finally {
-          pane.loading = false;
-        }
-      }
-    }
-  });
-  row.addEventListener("contextmenu", (event) => {
-    event.preventDefault();
-    selectedPath = entry.path;
-    updateTreeSelection();
-    showContextMenu(event.clientX, event.clientY);
-  });
-  row.addEventListener("dragstart", (event) => {
-    draggedPath = entry.path;
-    event.dataTransfer?.setData("text/plain", entry.path);
-    if (event.dataTransfer) {
-      event.dataTransfer.effectAllowed = "move";
-    }
-  });
-  row.addEventListener("dragover", (event) => {
-    if (entry.isDir && draggedPath && draggedPath !== entry.path) {
-      event.preventDefault();
-      row.classList.add("drop-target");
-    }
-  });
-  row.addEventListener("dragleave", () => row.classList.remove("drop-target"));
-  row.addEventListener("drop", (event) => {
-    if (!entry.isDir) {
-      return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
-    row.classList.remove("drop-target");
-    const source = event.dataTransfer?.getData("text/plain") || draggedPath;
-    draggedPath = "";
-    if (source && source !== entry.path) {
-      void movePath(source, `${entry.path}/${source.split("/").pop()}`);
-    }
-  });
-}
-
-function updateTreeSelection() {
-  for (const row of elements.tree.querySelectorAll(".tree-row")) {
-    const value = /** @type {HTMLElement} */ (row).dataset.path || "";
-    row.classList.toggle("selected", value === selectedPath);
-  }
-  elements.renameEntry.disabled = !selectedPath;
-  elements.deleteEntry.disabled = !selectedPath;
-}
-
-function selectedDirectory() {
-  if (!selectedPath) {
-    return "";
-  }
-  const row = [...elements.tree.querySelectorAll(".tree-row")].find(
-    (candidate) => /** @type {HTMLElement} */ (candidate).dataset.path === selectedPath,
-  );
-  if (row instanceof HTMLElement && row.dataset.dir === "true") {
-    return selectedPath;
-  }
-  return selectedPath.includes("/") ? selectedPath.slice(0, selectedPath.lastIndexOf("/")) : "";
-}
-
-function selectedIsFile() {
-  const row = [...elements.tree.querySelectorAll(".tree-row")].find(
-    (candidate) => /** @type {HTMLElement} */ (candidate).dataset.path === selectedPath,
-  );
-  return row instanceof HTMLElement && row.dataset.dir === "false";
-}
-
-function showContextMenu(x, y) {
-  document.querySelector(".context-menu")?.remove();
-  const menu = document.createElement("div");
-  menu.className = "context-menu";
-  menu.style.left = `${x}px`;
-  menu.style.top = `${y}px`;
-  const rename = document.createElement("button");
-  rename.type = "button";
-  rename.textContent = "重命名";
-  rename.addEventListener("click", () => {
-    menu.remove();
-    void renameSelection();
-  });
-  const remove = document.createElement("button");
-  remove.type = "button";
-  remove.textContent = "删除";
-  remove.addEventListener("click", () => {
-    menu.remove();
-    void deleteSelection();
-  });
-  menu.append(rename, remove);
-  if (currentDocument && selectedIsFile() && selectedPath !== currentDocument.path) {
-    const compare = document.createElement("button");
-    compare.type = "button";
-    compare.textContent = "与当前文件比较";
-    compare.addEventListener("click", () => {
-      menu.remove();
-      void enterCompare(selectedPath);
-    });
-    menu.append(compare);
-  }
-  document.body.append(menu);
-  setTimeout(() => document.addEventListener("click", () => menu.remove(), { once: true }), 0);
-}
-
 async function createEntry(kind) {
-  const base = selectedDirectory();
+  const base = explorerController.selectedDirectory();
   const placeholder = kind === "file" ? "例如：today.md" : "例如：notes";
-  const value = prompt(
-    `${kind === "file" ? "新建文件" : "新建文件夹"}${base ? `（位于 ${base}）` : "（工作区相对路径）"}`,
+  const value = await dialogs.prompt({
+    title: kind === "file" ? "新建文件" : "新建文件夹",
+    label: base ? `位置：${base}` : "工作区相对路径",
     placeholder,
-  );
+    confirmLabel: "创建",
+  });
   if (!value?.trim()) {
     return;
   }
@@ -909,15 +1184,15 @@ async function createEntry(kind) {
         method: "PUT",
         body: JSON.stringify({ path: relative, content: "", revision: "" }),
       });
-      await loadTree();
+      await explorerController.load();
       await openDocument(created.path);
     } else {
       await request("/api/directories", {
         method: "POST",
         body: JSON.stringify({ path: relative }),
       });
-      expandedPaths.add(relative);
-      await loadTree();
+      explorerController.expandedPaths.add(relative);
+      await explorerController.load();
     }
   } catch (error) {
     setStatus(errorMessage(error), true);
@@ -925,22 +1200,33 @@ async function createEntry(kind) {
 }
 
 async function renameSelection() {
-  if (!selectedPath) {
+  if (!explorerController.selectedPath) {
     return;
   }
-  const value = prompt("新路径（工作区相对路径）", selectedPath);
+  const value = await dialogs.prompt({
+    title: "重命名",
+    label: "新路径（工作区相对路径）",
+    value: explorerController.selectedPath,
+    confirmLabel: "重命名",
+  });
   if (!value?.trim()) {
     return;
   }
-  await movePath(selectedPath, value.trim().replaceAll("\\", "/"));
+  await movePath(explorerController.selectedPath, value.trim().replaceAll("\\", "/"));
 }
 
 async function deleteSelection() {
-  if (!selectedPath) {
+  if (!explorerController.selectedPath) {
     return;
   }
-  const target = selectedPath;
-  if (!confirm(`确定删除“${target}”吗？文件夹中的内容也会被删除。`)) {
+  const target = explorerController.selectedPath;
+  const confirmed = await dialogs.confirm({
+    title: "删除文件",
+    message: `确定删除“${target}”吗？文件夹中的内容也会被删除。`,
+    confirmLabel: "删除",
+    danger: true,
+  });
+  if (!confirmed) {
     return;
   }
   try {
@@ -952,14 +1238,9 @@ async function deleteSelection() {
       disposeCompareView();
       applyMarkdownLayout();
     }
-    selectedPath = "";
-    expandedPaths.forEach((value) => {
-      if (value === target || value.startsWith(`${target}/`)) {
-        expandedPaths.delete(value);
-      }
-    });
+    explorerController.removePath(target);
     renderTabs();
-    await loadTree();
+    await explorerController.load();
     if (editorState.active) {
       await openDocument(editorState.active, null, false);
     }
@@ -973,7 +1254,12 @@ async function movePath(from, to, overwrite = false) {
   if (!from || !to || from === to) {
     return;
   }
-  if (!confirm(`将“${from}”移动到“${to}”？`)) {
+  const confirmed = await dialogs.confirm({
+    title: "移动文件",
+    message: `将“${from}”移动到“${to}”？`,
+    confirmLabel: "移动",
+  });
+  if (!confirmed) {
     return;
   }
   try {
@@ -984,19 +1270,13 @@ async function movePath(from, to, overwrite = false) {
     editorState = result.editor;
     const comparedBeforeMove = compareDocument?.path;
     if (currentDocument) {
-      currentDocument.path = mapMovedPath(currentDocument.path, from, to);
+      currentDocument.path = explorerController.mapMovedPath(currentDocument.path, from, to);
     }
-    selectedPath = mapMovedPath(selectedPath, from, to);
-    for (const expanded of [...expandedPaths]) {
-      if (expanded === from || expanded.startsWith(`${from}/`)) {
-        expandedPaths.delete(expanded);
-        expandedPaths.add(mapMovedPath(expanded, from, to));
-      }
-    }
+    explorerController.applyPathMove(from, to);
     renderTabs();
-    await loadTree();
+    await explorerController.load();
     if (comparedBeforeMove) {
-      const movedCompare = mapMovedPath(comparedBeforeMove, from, to);
+      const movedCompare = explorerController.mapMovedPath(comparedBeforeMove, from, to);
       if (currentDocument && movedCompare !== currentDocument.path) {
         await enterCompare(movedCompare, false);
       } else {
@@ -1006,19 +1286,20 @@ async function movePath(from, to, overwrite = false) {
     }
     setStatus(`已移动到 ${to}`);
   } catch (error) {
-    if (error instanceof ApiError && error.status === 409 && !overwrite && confirm("目标已存在，是否覆盖目标文件？")) {
-      await movePath(from, to, true);
-      return;
+    if (error instanceof ApiError && error.status === 409 && !overwrite) {
+      const replace = await dialogs.confirm({
+        title: "目标已存在",
+        message: `“${to}”已经存在，是否覆盖目标文件？`,
+        confirmLabel: "覆盖",
+        danger: true,
+      });
+      if (replace) {
+        await movePath(from, to, true);
+        return;
+      }
     }
     setStatus(errorMessage(error), true);
   }
-}
-
-function mapMovedPath(value, from, to) {
-  if (value === from) {
-    return to;
-  }
-  return value.startsWith(`${from}/`) ? to + value.slice(from.length) : value;
 }
 
 function subscribeEvents() {
@@ -1031,7 +1312,7 @@ function subscribeEvents() {
       return;
     }
     clearTimeout(treeRefreshTimer);
-    treeRefreshTimer = setTimeout(() => void loadTree(), 220);
+    treeRefreshTimer = setTimeout(() => void explorerController.load(), 220);
     if (currentDocument && (currentDocument.path === change.path || currentDocument.path.startsWith(`${change.path}/`))) {
       clearTimeout(diskSyncTimer);
       diskSyncTimer = setTimeout(() => void synchronizeDiskState(), 180);
@@ -1151,98 +1432,201 @@ async function openFileAtLine(filePath, line) {
 }
 
 function applyTerminalHeight() {
-  const height = Math.max(100, Math.min(1200, Number(editorState.settings.terminalHeight) || 245));
-  elements.terminalPanel.style.height = `${height}px`;
+  workbenchLayout?.applyPanelHeight();
 }
 
-function createTerminal() {
-  const id = nextTerminalId++;
-  const host = document.createElement("div");
-  host.className = "terminal-instance";
-  host.dataset.terminalId = String(id);
-  elements.terminalHosts.append(host);
-  const terminalSession = new TerminalSession(host, session.token);
-  terminalSessions.push({ id, label: `终端 ${id}`, host, terminalSession });
-  activeTerminalId = id;
-  renderTerminalTabs();
-  activateTerminal(id);
-  return terminalSessions.at(-1);
+function applySidebarWidth() {
+  workbenchLayout?.applySidebarWidth();
 }
 
-function activateTerminal(id) {
-  const selected = terminalSessions.find((terminal) => terminal.id === id);
-  if (!selected) {
-    return;
-  }
-  activeTerminalId = id;
-  for (const terminal of terminalSessions) {
-    terminal.host.hidden = terminal.id !== id;
-  }
-  renderTerminalTabs();
-  selected.terminalSession.mount();
+function showTerminalPanel(animate = true, persist = true) {
+  workbenchLayout.showPanel(animate, persist);
 }
 
-function disposeTerminal(id) {
-  const index = terminalSessions.findIndex((terminal) => terminal.id === id);
-  if (index < 0) {
-    return;
-  }
-  const [removed] = terminalSessions.splice(index, 1);
-  removed.terminalSession.dispose();
-  removed.host.remove();
-  if (activeTerminalId === id) {
-    activeTerminalId = terminalSessions[Math.min(index, terminalSessions.length - 1)]?.id || 0;
-  }
-  if (activeTerminalId) {
-    activateTerminal(activeTerminalId);
-  } else {
-    renderTerminalTabs();
-  }
-}
-
-function renderTerminalTabs() {
-  elements.terminalTabs.replaceChildren();
-  for (const terminal of terminalSessions) {
-    const tab = document.createElement("div");
-    tab.className = `terminal-tab${terminal.id === activeTerminalId ? " active" : ""}`;
-    const select = document.createElement("button");
-    select.type = "button";
-    select.textContent = terminal.label;
-    select.addEventListener("click", () => activateTerminal(terminal.id));
-    const close = document.createElement("button");
-    close.type = "button";
-    close.className = "terminal-tab-close";
-    close.title = `关闭${terminal.label}`;
-    close.textContent = "×";
-    close.addEventListener("click", (event) => {
-      event.stopPropagation();
-      disposeTerminal(terminal.id);
-    });
-    tab.append(select, close);
-    elements.terminalTabs.append(tab);
-  }
+function hideTerminalPanel(animate = true, persist = true) {
+  workbenchLayout.hidePanel(animate, persist);
 }
 
 function toggleTerminal() {
-  elements.terminalPanel.hidden = !elements.terminalPanel.hidden;
-  document.querySelector("#terminal-activity").classList.toggle("active", !elements.terminalPanel.hidden);
-  if (!elements.terminalPanel.hidden) {
-    if (!terminalSessions.length) {
-      createTerminal();
-    } else {
-      activateTerminal(activeTerminalId || terminalSessions[0].id);
-    }
-  }
+  workbenchLayout.togglePanel();
 }
 
 function closeTerminalPanel() {
-  elements.terminalPanel.hidden = true;
-  document.querySelector("#terminal-activity").classList.remove("active");
+  workbenchLayout.hidePanel();
 }
 
+function toggleMaximizePanel() {
+  workbenchLayout.toggleMaximizePanel();
+}
+
+function toggleSidebar() {
+  workbenchLayout.toggleSidebar();
+  editor?.layout();
+}
+function setPanelTab(tab) {
+  if (tab !== "terminal") {
+    const labels = {
+      problems: "问题",
+      output: "输出",
+      debug: "调试控制台",
+      ports: "端口",
+    };
+    void dialogs.unsupported(labels[tab] || "面板");
+    return;
+  }
+  showTerminalPanel();
+  for (const button of elements.terminalPanel.querySelectorAll("[data-panel-tab]")) {
+    button.classList.toggle("active", button.getAttribute("data-panel-tab") === "terminal");
+  }
+}
+
+function toggleWordWrap() {
+  wordWrapEnabled = !wordWrapEnabled;
+  editor?.updateOptions({ wordWrap: wordWrapEnabled ? "on" : "off" });
+  setStatus(`自动换行：${wordWrapEnabled ? "已启用" : "已关闭"}`);
+}
+
+function changeEditorFontSize(delta) {
+  if (delta === 0) {
+    editorFontSize = 14;
+  } else {
+    editorFontSize = Math.max(9, Math.min(32, editorFontSize + delta));
+  }
+  editor?.updateOptions({ fontSize: editorFontSize });
+  setStatus(`编辑器字号：${editorFontSize}px`);
+}
+
+async function closeActiveEditor() {
+  if (editorState.settings.welcomeActive && !editorState.settings.welcomeClosed) {
+    await closeWelcomeTab();
+  } else if (currentDocument) {
+    await closeTab(currentDocument.path);
+  }
+}
+
+function cycleEditorTab(direction) {
+  if (editorState.tabs.length < 2) {
+    return;
+  }
+  const current = Math.max(editorState.tabs.indexOf(currentDocument?.path || editorState.active), 0);
+  const next = (current + direction + editorState.tabs.length) % editorState.tabs.length;
+  void openDocument(editorState.tabs[next]);
+}
+
+function triggerEditorAction(actionId) {
+  if (!editor) {
+    return;
+  }
+  editor.focus();
+  editor.trigger("sonnet-menu", actionId, null);
+}
+
+function showCommandPalette() {
+  commandPalette.show(buildCommandList());
+}
+
+async function showWelcomePage() {
+  if (dirty()) {
+    const confirmed = await dialogs.confirm({
+      title: "打开欢迎页",
+      message: `“${currentDocument.path}”有未保存的更改，仍要离开编辑器吗？`,
+      confirmLabel: "打开欢迎页",
+      danger: true,
+    });
+    if (!confirmed) {
+      return;
+    }
+  }
+  clearAllDocuments();
+}
+
+async function openLocalWorkspaceEntry(kind) {
+  if (dirty()) {
+    const confirmed = await dialogs.confirm({
+      title: kind === "folder" ? "打开文件夹" : "打开文件",
+      message: `“${currentDocument.path}”有未保存的更改，切换工作区会关闭当前编辑器。`,
+      confirmLabel: "放弃更改并继续",
+      danger: true,
+    });
+    if (!confirmed) {
+      return;
+    }
+  }
+  const separator = session.workspace.includes("\\") ? "\\" : "/";
+  const defaultPath = kind === "folder" ? session.workspace : `${session.workspace}${separator}`;
+  const selected = await dialogs.prompt({
+    title: kind === "folder" ? "打开文件夹" : "打开本地文件",
+    message:
+      kind === "folder"
+        ? "输入本机文件夹的绝对路径。Sonnet 会在当前窗口内切换工作区。"
+        : "输入本机文件的绝对路径。Sonnet 会打开它所在的文件夹并载入该文件。",
+    label: "本地路径",
+    value: defaultPath,
+    placeholder: kind === "folder" ? "C:\\projects\\notes" : "C:\\projects\\notes\\README.md",
+    confirmLabel: "打开",
+  });
+  if (!selected?.trim()) {
+    return;
+  }
+  try {
+    const result = await request("/api/workspace/open", {
+      method: "POST",
+      body: JSON.stringify({ path: selected.trim() }),
+    });
+    clearAllDocuments();
+    projectSearch?.cancel();
+    terminalController.disposeAll();
+    session.workspace = result.workspace;
+    session.name = result.name;
+    editorState = normalizeEditorState(result.editor);
+    editorState.settings.editorSplit = false;
+    editorState.settings.secondaryPath = "";
+    explorerController.clear();
+    elements.workspaceName.textContent = `${session.name} — Sonnet`;
+    elements.workspaceCaption.textContent = session.name;
+    elements.workspaceCaption.title = session.workspace;
+    elements.welcomeWorkspacePath.textContent = session.workspace;
+    elements.statusMessage.textContent = `Sonnet ${session.version} · ${session.workspace}`;
+    scrollSync.checked = editorState.settings.scrollSync !== false;
+    compareLayout.value = editorState.settings.compareLayout || "split";
+    applyTerminalHeight();
+    renderRecentWorkspaces();
+    renderTabs();
+    await explorerController.load();
+    const target = result.openedFile || editorState.active;
+    if (target) {
+      await openDocument(target, null, false);
+    }
+    setStatus(result.openedFile ? `已打开文件 ${result.openedFile}` : `已打开文件夹 ${result.workspace}`);
+  } catch (error) {
+    setStatus(errorMessage(error), true);
+  }
+}
+
+async function executeCommand(commandId) {
+  await executeWorkbenchCommand(commandId, {
+    dialogs,
+    session,
+    createEntry,
+    openLocalWorkspaceEntry,
+    quickOpen,
+    showCommandPalette,
+    saveDocument,
+    closeActiveEditor,
+    triggerEditorAction,
+    switchSidebar,
+    toggleSidebar,
+    sidebarVisible: () => workbenchLayout.isSidebarVisible(),
+    toggleTerminal,
+    toggleWordWrap,
+    terminalController,
+    showWelcomePage,
+  });
+}
 function bindEvents() {
   elements.saveButton.addEventListener("click", () => void saveDocument());
   elements.previewButton.addEventListener("click", () => void cyclePreviewLayout());
+  elements.splitEditorButton.addEventListener("click", () => void toggleEditorSplit());
   elements.compareButton.addEventListener("click", () => void chooseCompareTarget());
   elements.exitCompare.addEventListener("click", () => void exitCompare());
   compareLayout.addEventListener("change", () => {
@@ -1260,6 +1644,12 @@ function bindEvents() {
         case "quick-open":
           void quickOpen.show();
           break;
+        case "open-folder":
+          void openLocalWorkspaceEntry("folder");
+          break;
+        case "open-file":
+          void openLocalWorkspaceEntry("file");
+          break;
         case "search":
           switchSidebar("search");
           break;
@@ -1274,7 +1664,7 @@ function bindEvents() {
   });
   document.querySelector("#new-file").addEventListener("click", () => void createEntry("file"));
   document.querySelector("#new-folder").addEventListener("click", () => void createEntry("folder"));
-  document.querySelector("#refresh-tree").addEventListener("click", () => void loadTree());
+  document.querySelector("#refresh-tree").addEventListener("click", () => void explorerController.load());
   elements.renameEntry.addEventListener("click", () => void renameSelection());
   elements.deleteEntry.addEventListener("click", () => void deleteSelection());
   elements.reloadExternal.addEventListener("click", () => void reloadExternalConflict());
@@ -1286,48 +1676,64 @@ function bindEvents() {
     }).catch((error) => setStatus(errorMessage(error), true));
   });
   elements.previewShell.addEventListener("scroll", syncPreviewToEditor, { passive: true });
-  elements.tree.addEventListener("dragover", (event) => {
-    if (draggedPath) {
-      event.preventDefault();
-      elements.tree.classList.add("root-drop-target");
-    }
-  });
-  elements.tree.addEventListener("dragleave", () => elements.tree.classList.remove("root-drop-target"));
-  elements.tree.addEventListener("drop", (event) => {
-    event.preventDefault();
-    elements.tree.classList.remove("root-drop-target");
-    const source = draggedPath;
-    draggedPath = "";
-    if (source) {
-      void movePath(source, source.split("/").pop());
-    }
-  });
-  document.querySelector("#terminal-activity").addEventListener("click", toggleTerminal);
-  elements.addTerminal.addEventListener("click", createTerminal);
   document.querySelector("#close-terminal").addEventListener("click", closeTerminalPanel);
+  elements.maximizePanel.addEventListener("click", toggleMaximizePanel);
+  for (const tab of elements.terminalPanel.querySelectorAll("[data-panel-tab]")) {
+    tab.addEventListener("click", () => setPanelTab(tab.getAttribute("data-panel-tab") || ""));
+  }
   elements.quickOpenInput.closest(".quick-open")?.addEventListener("click", (event) => {
     if (event.target === event.currentTarget) {
       quickOpen.hide();
     }
   });
-  const terminalResizeObserver = new ResizeObserver(() => {
-    if (elements.terminalPanel.hidden || !editorState.settings) {
+  elements.commandPalette.addEventListener("click", (event) => {
+    if (event.target === event.currentTarget) {
+      commandPalette.hide();
+    }
+  });
+  elements.workspaceName.addEventListener("click", showCommandPalette);
+  for (const button of document.querySelectorAll("[data-unsupported]")) {
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      void dialogs.unsupported(button.getAttribute("data-unsupported") || "此功能");
+    });
+  }
+  for (const button of document.querySelectorAll("[data-window-action]")) {
+    button.addEventListener("click", async () => {
+      const action = button.getAttribute("data-window-action");
+      if (action === "maximize") {
+        try {
+          if (document.fullscreenElement) {
+            await document.exitFullscreen();
+          } else {
+            await document.documentElement.requestFullscreen();
+          }
+        } catch {
+          await dialogs.unsupported("窗口最大化");
+        }
+      } else {
+        await dialogs.unsupported(action === "minimize" ? "最小化窗口" : "关闭窗口");
+      }
+    });
+  }
+  window.addEventListener("keydown", (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest(".dialog-layer")) {
       return;
     }
-    clearTimeout(terminalResizeTimer);
-    terminalResizeTimer = setTimeout(() => {
-      const height = Math.round(elements.terminalPanel.getBoundingClientRect().height);
-      if (height >= 100 && Math.abs(height - editorState.settings.terminalHeight) > 2) {
-        void persistEditorState({
-          settings: { ...editorState.settings, terminalHeight: height },
-        }).catch((error) => setStatus(errorMessage(error), true));
-      }
-    }, 250);
-  });
-  terminalResizeObserver.observe(elements.terminalPanel);
-  window.addEventListener("resize", applyTerminalHeight);
-  window.addEventListener("keydown", (event) => {
     const modifier = event.ctrlKey || event.metaKey;
+    const key = event.key.toLowerCase();
+    if (event.key === "F1") {
+      event.preventDefault();
+      showCommandPalette();
+      return;
+    }
+    if (modifier && event.shiftKey && key === "p") {
+      event.preventDefault();
+      showCommandPalette();
+      return;
+    }
     if (modifier && !event.shiftKey && event.key.toLowerCase() === "p") {
       event.preventDefault();
       void quickOpen.show();
@@ -1338,23 +1744,80 @@ function bindEvents() {
       switchSidebar("search");
       return;
     }
-    if ((event.ctrlKey || event.metaKey) && event.key === "`") {
+    if (modifier && !event.shiftKey && key === "b") {
+      event.preventDefault();
+      toggleSidebar();
+      return;
+    }
+    if (modifier && !event.shiftKey && key === "j") {
       event.preventDefault();
       toggleTerminal();
+      return;
     }
-    if (event.key === "F2" && selectedPath && document.activeElement?.closest(".sidebar")) {
+    if (modifier && event.shiftKey && event.key === "`") {
+      event.preventDefault();
+      terminalController.create();
+      setPanelTab("terminal");
+      return;
+    }
+    if (modifier && event.key === "`") {
+      event.preventDefault();
+      toggleTerminal();
+      return;
+    }
+    if (modifier && !event.shiftKey && key === "w") {
+      event.preventDefault();
+      void closeActiveEditor();
+      return;
+    }
+    if (modifier && event.key === "Tab") {
+      event.preventDefault();
+      cycleEditorTab(event.shiftKey ? -1 : 1);
+      return;
+    }
+    if (modifier && (event.key === "PageDown" || event.key === "PageUp")) {
+      event.preventDefault();
+      cycleEditorTab(event.key === "PageDown" ? 1 : -1);
+      return;
+    }
+    if (modifier && !event.shiftKey && key === "n") {
+      event.preventDefault();
+      void createEntry("file");
+      return;
+    }
+    if (modifier && event.shiftKey && key === "s") {
+      event.preventDefault();
+      void saveDocument();
+      return;
+    }
+    if (modifier && !event.shiftKey && key === "g") {
+      event.preventDefault();
+      triggerEditorAction("editor.action.gotoLine");
+      return;
+    }
+    if (modifier && !event.altKey && ["=", "+", "-", "0"].includes(event.key)) {
+      event.preventDefault();
+      changeEditorFontSize(event.key === "0" ? 0 : event.key === "-" ? -1 : 1);
+      return;
+    }
+    if (event.altKey && key === "z") {
+      event.preventDefault();
+      toggleWordWrap();
+      return;
+    }
+    if (event.key === "Escape") {
+      menubarController.close();
+      quickOpen.hide();
+      commandPalette.hide();
+      return;
+    }
+    if (event.key === "F2" && explorerController.selectedPath && document.activeElement?.closest(".sidebar")) {
       event.preventDefault();
       void renameSelection();
     }
-    if (event.key === "Delete" && selectedPath && document.activeElement?.closest(".sidebar")) {
+    if (event.key === "Delete" && explorerController.selectedPath && document.activeElement?.closest(".sidebar")) {
       event.preventDefault();
       void deleteSelection();
-    }
-  });
-  window.addEventListener("beforeunload", (event) => {
-    if (dirty()) {
-      event.preventDefault();
-      event.returnValue = "";
     }
   });
 }
@@ -1365,7 +1828,31 @@ function errorMessage(error) {
 
 function setStatus(message, error = false) {
   elements.statusMessage.textContent = message;
-  elements.statusMessage.style.background = error ? "#8b1e1e" : "";
+  elements.statusMessage.style.background = "";
+  if (error) {
+    showToast(message, "error");
+  }
+}
+
+function showToast(message, kind = "info") {
+  const toast = document.createElement("div");
+  toast.className = `toast ${kind}`;
+  const icon = document.createElement("span");
+  icon.className = `codicon ${kind === "error" ? "codicon-error" : "codicon-info"}`;
+  const text = document.createElement("span");
+  text.textContent = message;
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "codicon codicon-close";
+  close.title = "关闭通知";
+  const remove = () => toast.remove();
+  close.addEventListener("click", remove);
+  toast.append(icon, text, close);
+  elements.toastRegion.append(toast);
+  while (elements.toastRegion.children.length > 4) {
+    elements.toastRegion.firstElementChild?.remove();
+  }
+  setTimeout(remove, kind === "error" ? 7000 : 4000);
 }
 
 initialize().catch((error) => setStatus(errorMessage(error), true));

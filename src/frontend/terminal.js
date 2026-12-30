@@ -3,9 +3,10 @@ import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 
 export class TerminalSession {
-  constructor(host, token) {
+  constructor(host, token, shellId = "") {
     this.host = host;
     this.token = token;
+    this.shellId = shellId;
     this.socket = null;
     this.resizeObserver = null;
     this.reconnectTimer = null;
@@ -70,7 +71,9 @@ export class TerminalSession {
     }
     clearTimeout(this.reconnectTimer);
     const scheme = location.protocol === "https:" ? "wss:" : "ws:";
-    const url = `${scheme}//${location.host}/ws/terminal?token=${encodeURIComponent(this.token)}`;
+    const url =
+      `${scheme}//${location.host}/ws/terminal?token=${encodeURIComponent(this.token)}` +
+      (this.shellId ? `&shell=${encodeURIComponent(this.shellId)}` : "");
     const socket = new WebSocket(url);
     socket.binaryType = "arraybuffer";
     this.socket = socket;

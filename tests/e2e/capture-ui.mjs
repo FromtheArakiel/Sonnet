@@ -104,6 +104,7 @@ if (clickFile && page.url.startsWith("http://127.0.0.1")) {
       welcomeHidden: document.querySelector("#welcome").hidden,
       monaco: Boolean(document.querySelector("#editor .monaco-editor")),
       status: document.querySelector("#status-message")?.textContent || "",
+      languageStatus: document.querySelector("#editor-status")?.textContent || "",
       saveDisabled: document.querySelector("#save-button").disabled
     });
   })()`;

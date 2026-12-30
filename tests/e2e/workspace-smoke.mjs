@@ -35,9 +35,42 @@ const expression = `(async () => {
     return false;
   };
   const report = {};
-  report.compareShell = !document.querySelector("#diff-shell").hidden;
-  report.compareDom = document.querySelector("#diff-editor").children.length > 0;
-  report.compare = report.compareShell && report.compareDom;
+  report.welcomeTab = Boolean(document.querySelector(".welcome-tab")) &&
+    document.querySelector(".welcome-tab img")?.getAttribute("src") === "/favicon.svg";
+  report.layoutSashes = Boolean(document.querySelector("#sidebar-resizer")) &&
+    Boolean(document.querySelector("#panel-resizer"));
+  document.querySelector('.menubar [data-menu="file"]').click();
+  report.menu = !document.querySelector("#menubar-popover").hidden &&
+    document.querySelectorAll("#menubar-popover button").length >= 8;
+
+  document.querySelector('[data-unsupported="源代码管理"]').click();
+  report.unsupportedDialog = await waitFor(() =>
+    !document.querySelector(".dialog-layer").hidden &&
+    document.querySelector("#dialog-title").textContent === "服务不支持"
+  );
+  document.querySelector(".dialog-x").click();
+
+  document.querySelector("#new-file").click();
+  report.customPrompt = await waitFor(() =>
+    !document.querySelector(".dialog-layer").hidden &&
+    !document.querySelector("#dialog-field").hidden
+  );
+  document.querySelector(".dialog-x").click();
+
+  document.querySelector("#add-terminal").click();
+  report.terminalProfilePicker = await waitFor(() =>
+    !document.querySelector(".dialog-layer").hidden &&
+    document.querySelectorAll(".dialog-pick-item").length >= 1
+  );
+  report.terminalProfiles = [...document.querySelectorAll(".dialog-pick-item strong")].map((item) => item.textContent);
+  document.querySelector(".dialog-x").click();
+
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "P", ctrlKey: true, shiftKey: true, bubbles: true }));
+  report.commandPalette = await waitFor(() =>
+    !document.querySelector("#command-palette").hidden &&
+    document.querySelectorAll("#command-palette-results button").length > 0
+  );
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
 
   document.querySelector("#search-activity").click();
   const search = document.querySelector("#search-input");
@@ -50,12 +83,28 @@ const expression = `(async () => {
     !document.querySelector("#quick-open").hidden &&
     document.querySelectorAll("#quick-open-results button").length > 0
   );
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
 
-  document.querySelector("#terminal-activity").click();
+  const goModRow = [...document.querySelectorAll(".tree-row")].find((row) => row.dataset.path === "go.mod");
+  goModRow?.click();
+  report.fileTabIcon = await waitFor(() =>
+    Boolean(document.querySelector(".tab.active .tab-file-icon.codicon"))
+  );
+  document.querySelector("#split-editor-button").click();
+  report.splitEditor = await waitFor(() =>
+    !document.querySelector("#split-editor-shell").hidden &&
+    document.querySelectorAll(".editors .monaco-editor").length >= 2
+  );
+
+  document.querySelector('.menubar [data-menu="terminal"]').click();
+  await waitFor(() => !document.querySelector("#menubar-popover").hidden);
+  document.querySelector('#menubar-popover [data-command="terminal.new"]').click();
   report.terminal = await waitFor(() =>
-    document.querySelectorAll("#terminal-tabs .terminal-tab").length === 1 &&
+    !document.querySelector("#terminal-panel").hidden &&
+    document.querySelectorAll("#terminal-tabs .terminal-tab").length >= 1 &&
     Boolean(document.querySelector(".terminal-instance .xterm"))
   );
+  report.profileSelectRemoved = !document.querySelector("#terminal-shell-select");
   return JSON.stringify(report);
 })()`;
 const result = await call("Runtime.evaluate", {

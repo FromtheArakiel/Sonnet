@@ -25,6 +25,12 @@ type Settings struct {
 	ComparePath    string `json:"comparePath"`
 	CompareLayout  string `json:"compareLayout"`
 	TerminalHeight int    `json:"terminalHeight"`
+	PanelVisible   bool   `json:"panelVisible"`
+	SidebarWidth   int    `json:"sidebarWidth"`
+	EditorSplit    bool   `json:"editorSplit"`
+	SecondaryPath  string `json:"secondaryPath"`
+	WelcomeClosed  bool   `json:"welcomeClosed"`
+	WelcomeActive  bool   `json:"welcomeActive"`
 }
 
 type RecentWorkspace struct {
@@ -92,6 +98,8 @@ func Open(stateDir, workspace string) (*Store, error) {
 				ScrollSync:     true,
 				CompareLayout:  "split",
 				TerminalHeight: 245,
+				SidebarWidth:   300,
+				WelcomeActive:  true,
 			},
 		},
 	}
@@ -166,6 +174,7 @@ func (s *Store) Rename(from, to string) (Snapshot, error) {
 	}
 	s.state.Active = replace(s.state.Active)
 	s.state.Settings.ComparePath = replace(s.state.Settings.ComparePath)
+	s.state.Settings.SecondaryPath = replace(s.state.Settings.SecondaryPath)
 	s.state.Tabs = unique(s.state.Tabs)
 	s.state.OpenHistory = unique(s.state.OpenHistory)
 	s.state.UpdatedAt = time.Now().UTC()
@@ -204,6 +213,10 @@ func (s *Store) RemovePrefix(relative string) (Snapshot, error) {
 	}
 	if removed(s.state.Settings.ComparePath) {
 		s.state.Settings.ComparePath = ""
+	}
+	if removed(s.state.Settings.SecondaryPath) {
+		s.state.Settings.SecondaryPath = ""
+		s.state.Settings.EditorSplit = false
 	}
 	s.state.UpdatedAt = time.Now().UTC()
 	if err := s.persist(); err != nil {
@@ -252,6 +265,13 @@ func sanitizeSettings(settings Settings) Settings {
 	}
 	if settings.TerminalHeight < 100 || settings.TerminalHeight > 1200 {
 		settings.TerminalHeight = 245
+	}
+	if settings.SidebarWidth < 160 || settings.SidebarWidth > 800 {
+		settings.SidebarWidth = 300
+	}
+	settings.SecondaryPath = cleanRelative(settings.SecondaryPath)
+	if settings.WelcomeClosed {
+		settings.WelcomeActive = false
 	}
 	return settings
 }
