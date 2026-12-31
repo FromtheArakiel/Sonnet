@@ -109,7 +109,7 @@
             <div id="search-summary" class="search-summary">输入文本或正则表达式</div>
             <div id="search-results" class="search-results"></div>
           </div>
-          <div id="sidebar-resizer" class="sash vertical-sash" title="拖动调整侧栏宽度，双击恢复默认宽度"></div>
+          <div id="sidebar-resizer" class="sash vertical-sash" title="拖动调整侧栏宽度；拖到最左侧关闭，双击恢复默认宽度"></div>
         </aside>
 
         <main class="main-area">
@@ -195,7 +195,8 @@
               <div id="diff-editor" class="diff-editor"></div>
             </div>
             <div id="split-editor-shell" class="split-editor-shell" hidden>
-              <div id="split-tabbar" class="split-tabbar"></div>
+              <div id="split-tabbar" class="split-tabbar" role="tablist" aria-label="右侧编辑器组"></div>
+              <nav id="split-breadcrumbs" class="breadcrumbs" aria-label="右侧面包屑"></nav>
               <div id="split-editor" class="split-editor"></div>
             </div>
             <div id="external-notice" class="external-notice" hidden role="alert">

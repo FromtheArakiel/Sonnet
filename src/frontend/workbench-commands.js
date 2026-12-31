@@ -16,6 +16,8 @@ export async function executeWorkbenchCommand(commandId, context) {
     toggleWordWrap,
     terminalController,
     showWelcomePage,
+    splitEditorRight,
+    joinEditorGroups,
   } = context;
 
   switch (commandId) {
@@ -105,6 +107,12 @@ export async function executeWorkbenchCommand(commandId, context) {
       break;
     case "help.welcome":
       await showWelcomePage();
+      break;
+    case "view.splitEditor":
+      await splitEditorRight();
+      break;
+    case "view.joinEditorGroups":
+      await joinEditorGroups();
       break;
     case "help.about":
       await dialogs.notice(

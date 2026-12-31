@@ -31,23 +31,30 @@ func (s *Server) updateEditorSession(w http.ResponseWriter, r *http.Request) {
 	}
 	tabs := make([]string, 0, len(input.Tabs))
 	if runtime.workspace == nil {
-		input.Tabs = nil
-		input.Active = ""
 		input.Settings.ComparePath = ""
 		input.Settings.EditorSplit = false
 		input.Settings.SecondaryPath = ""
 	}
 	for _, candidate := range input.Tabs {
-		isFile, err := runtime.workspace.IsFile(candidate)
-		if err == nil && isFile {
+		if validEditorInput(runtime, candidate) {
 			tabs = append(tabs, candidate)
 		}
 	}
 	input.Tabs = tabs
-	if input.Active != "" {
-		isFile, err := runtime.workspace.IsFile(input.Active)
-		if err != nil || !isFile {
-			input.Active = ""
+	if !validEditorInput(runtime, input.Active) {
+		input.Active = ""
+	}
+	for groupIndex := range input.Groups {
+		group := &input.Groups[groupIndex]
+		groupTabs := make([]string, 0, len(group.Tabs))
+		for _, candidate := range group.Tabs {
+			if validEditorInput(runtime, candidate) {
+				groupTabs = append(groupTabs, candidate)
+			}
+		}
+		group.Tabs = groupTabs
+		if !validEditorInput(runtime, group.Active) {
+			group.Active = ""
 		}
 	}
 	if input.Settings.ComparePath != "" {
@@ -69,6 +76,20 @@ func (s *Server) updateEditorSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, snapshot)
+}
+
+func validEditorInput(runtime *workspaceRuntime, candidate string) bool {
+	if candidate == "" {
+		return true
+	}
+	if candidate == editorsession.WelcomeInput {
+		return true
+	}
+	if runtime.workspace == nil {
+		return false
+	}
+	isFile, err := runtime.workspace.IsFile(candidate)
+	return err == nil && isFile
 }
 
 func (s *Server) tree(w http.ResponseWriter, r *http.Request) {

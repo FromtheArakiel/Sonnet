@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -15,9 +16,18 @@ import (
 )
 
 const (
-	maxTabs    = 100
-	maxHistory = 50
+	maxTabs      = 100
+	maxHistory   = 50
+	maxGroups    = 4
+	WelcomeInput = "__welcome__"
 )
+
+type EditorGroup struct {
+	ID     string   `json:"id"`
+	Tabs   []string `json:"tabs"`
+	Active string   `json:"active"`
+	MRU    []string `json:"mru,omitempty"`
+}
 
 type Settings struct {
 	MarkdownLayout     string `json:"markdownLayout"`
@@ -47,22 +57,28 @@ type Snapshot struct {
 	OpenHistory []string          `json:"openHistory"`
 	Settings    Settings          `json:"settings"`
 	Recent      []RecentWorkspace `json:"recent"`
+	Groups      []EditorGroup     `json:"groups"`
+	ActiveGroup string            `json:"activeGroup"`
 	UpdatedAt   time.Time         `json:"updatedAt"`
 }
 
 type Update struct {
-	Tabs     []string `json:"tabs"`
-	Active   string   `json:"active"`
-	Settings Settings `json:"settings"`
+	Tabs        []string      `json:"tabs"`
+	Active      string        `json:"active"`
+	Settings    Settings      `json:"settings"`
+	Groups      []EditorGroup `json:"groups,omitempty"`
+	ActiveGroup string        `json:"activeGroup,omitempty"`
 }
 
 type persisted struct {
-	Version     int       `json:"version"`
-	Tabs        []string  `json:"tabs"`
-	Active      string    `json:"active"`
-	OpenHistory []string  `json:"openHistory"`
-	Settings    Settings  `json:"settings"`
-	UpdatedAt   time.Time `json:"updatedAt"`
+	Version     int           `json:"version"`
+	Tabs        []string      `json:"tabs"`
+	Active      string        `json:"active"`
+	OpenHistory []string      `json:"openHistory"`
+	Settings    Settings      `json:"settings"`
+	Groups      []EditorGroup `json:"groups"`
+	ActiveGroup string        `json:"activeGroup"`
+	UpdatedAt   time.Time     `json:"updatedAt"`
 }
 
 type Store struct {
@@ -94,7 +110,9 @@ func Open(stateDir, workspace string) (*Store, error) {
 		path:       filepath.Join(stateDir, "workspace-"+hex.EncodeToString(sum[:8])+".json"),
 		recentPath: filepath.Join(stateDir, "recent-workspaces.json"),
 		state: persisted{
-			Version: 1,
+			Version:     2,
+			Groups:      defaultGroups(),
+			ActiveGroup: "group-1",
 			Settings: Settings{
 				MarkdownLayout: "editor",
 				ScrollSync:     true,
@@ -120,7 +138,9 @@ func Open(stateDir, workspace string) (*Store, error) {
 func NewEmpty() *Store {
 	store := &Store{
 		state: persisted{
-			Version: 1,
+			Version:     2,
+			Groups:      defaultGroups(),
+			ActiveGroup: "group-1",
 			Settings: Settings{
 				MarkdownLayout: "editor",
 				ScrollSync:     true,
@@ -146,6 +166,8 @@ func (s *Store) Snapshot() Snapshot {
 		OpenHistory: cloneStrings(s.state.OpenHistory),
 		Settings:    s.state.Settings,
 		Recent:      cloneRecent(s.recent),
+		Groups:      cloneGroups(s.state.Groups),
+		ActiveGroup: s.state.ActiveGroup,
 		UpdatedAt:   s.state.UpdatedAt,
 	}
 }
@@ -154,15 +176,22 @@ func (s *Store) Update(update Update) (Snapshot, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	previousActive := s.state.Active
-	s.state.Tabs = sanitizePaths(update.Tabs, maxTabs)
-	s.state.Active = cleanRelative(update.Active)
-	if s.state.Active != "" && !contains(s.state.Tabs, s.state.Active) {
-		s.state.Active = ""
+	if len(update.Groups) > 0 {
+		s.state.Groups = sanitizeGroups(update.Groups)
+		s.state.ActiveGroup = cleanGroupID(update.ActiveGroup)
+	} else {
+		s.ensureGroups()
+		group := &s.state.Groups[s.groupIndex(s.state.ActiveGroup)]
+		previousGroupActive := group.Active
+		group.Tabs = sanitizePaths(update.Tabs)
+		group.Active = cleanRelative(update.Active)
+		*group = normalizeGroup(*group, previousGroupActive)
 	}
-	if s.state.Active == "" && len(s.state.Tabs) > 0 {
-		s.state.Active = s.state.Tabs[0]
+	if !containsGroupID(s.state.Groups, s.state.ActiveGroup) {
+		s.state.ActiveGroup = s.state.Groups[0].ID
 	}
 	s.state.Settings = sanitizeSettings(update.Settings)
+	s.syncLegacyFromActiveGroup()
 	if s.state.Active != "" && s.state.Active != previousActive {
 		s.state.OpenHistory = prependUnique(s.state.OpenHistory, s.state.Active, maxHistory)
 	}
@@ -190,6 +219,18 @@ func (s *Store) Rename(from, to string) (Snapshot, error) {
 	for index, value := range s.state.Tabs {
 		s.state.Tabs[index] = replace(value)
 	}
+	for groupIndex := range s.state.Groups {
+		group := &s.state.Groups[groupIndex]
+		previousActive := group.Active
+		for index, value := range group.Tabs {
+			group.Tabs[index] = replace(value)
+		}
+		for index, value := range group.MRU {
+			group.MRU[index] = replace(value)
+		}
+		group.Active = replace(group.Active)
+		*group = normalizeGroup(*group, previousActive)
+	}
 	for index, value := range s.state.OpenHistory {
 		s.state.OpenHistory[index] = replace(value)
 	}
@@ -198,6 +239,7 @@ func (s *Store) Rename(from, to string) (Snapshot, error) {
 	s.state.Settings.SecondaryPath = replace(s.state.Settings.SecondaryPath)
 	s.state.Tabs = unique(s.state.Tabs)
 	s.state.OpenHistory = unique(s.state.OpenHistory)
+	s.syncLegacyFromActiveGroup()
 	s.state.UpdatedAt = time.Now().UTC()
 	if err := s.persist(); err != nil {
 		return Snapshot{}, err
@@ -212,13 +254,28 @@ func (s *Store) RemovePrefix(relative string) (Snapshot, error) {
 	removed := func(value string) bool {
 		return value == relative || strings.HasPrefix(value, relative+"/")
 	}
-	tabs := s.state.Tabs[:0]
-	for _, value := range s.state.Tabs {
-		if !removed(value) {
-			tabs = append(tabs, value)
+	for groupIndex := range s.state.Groups {
+		group := &s.state.Groups[groupIndex]
+		previousActive := group.Active
+		tabs := group.Tabs[:0]
+		for _, value := range group.Tabs {
+			if !removed(value) {
+				tabs = append(tabs, value)
+			}
 		}
+		group.Tabs = tabs
+		mru := group.MRU[:0]
+		for _, value := range group.MRU {
+			if !removed(value) {
+				mru = append(mru, value)
+			}
+		}
+		group.MRU = mru
+		if removed(previousActive) {
+			group.Active = ""
+		}
+		*group = normalizeGroup(*group, previousActive)
 	}
-	s.state.Tabs = tabs
 	history := s.state.OpenHistory[:0]
 	for _, value := range s.state.OpenHistory {
 		if !removed(value) {
@@ -226,12 +283,6 @@ func (s *Store) RemovePrefix(relative string) (Snapshot, error) {
 		}
 	}
 	s.state.OpenHistory = history
-	if removed(s.state.Active) {
-		s.state.Active = ""
-		if len(s.state.Tabs) > 0 {
-			s.state.Active = s.state.Tabs[0]
-		}
-	}
 	if removed(s.state.Settings.ComparePath) {
 		s.state.Settings.ComparePath = ""
 	}
@@ -239,6 +290,7 @@ func (s *Store) RemovePrefix(relative string) (Snapshot, error) {
 		s.state.Settings.SecondaryPath = ""
 		s.state.Settings.EditorSplit = false
 	}
+	s.syncLegacyFromActiveGroup()
 	s.state.UpdatedAt = time.Now().UTC()
 	if err := s.persist(); err != nil {
 		return Snapshot{}, err
@@ -254,22 +306,162 @@ func (s *Store) snapshotLocked() Snapshot {
 		OpenHistory: cloneStrings(s.state.OpenHistory),
 		Settings:    s.state.Settings,
 		Recent:      cloneRecent(s.recent),
+		Groups:      cloneGroups(s.state.Groups),
+		ActiveGroup: s.state.ActiveGroup,
 		UpdatedAt:   s.state.UpdatedAt,
 	}
 }
 
 func (s *Store) sanitize() {
-	s.state.Version = 1
-	s.state.Tabs = sanitizePaths(s.state.Tabs, maxTabs)
-	s.state.OpenHistory = sanitizePaths(s.state.OpenHistory, maxHistory)
-	s.state.Active = cleanRelative(s.state.Active)
-	if s.state.Active != "" && !contains(s.state.Tabs, s.state.Active) {
-		s.state.Active = ""
-	}
-	if s.state.Active == "" && len(s.state.Tabs) > 0 {
-		s.state.Active = s.state.Tabs[0]
-	}
+	s.state.Version = 2
 	s.state.Settings = sanitizeSettings(s.state.Settings)
+	s.state.OpenHistory = sanitizePaths(s.state.OpenHistory, maxHistory)
+	if len(s.state.Groups) == 0 {
+		tabs := sanitizePaths(s.state.Tabs)
+		if !s.state.Settings.WelcomeClosed && !contains(tabs, WelcomeInput) {
+			tabs = append([]string{WelcomeInput}, tabs...)
+		}
+		s.state.Groups = []EditorGroup{{
+			ID:     "group-1",
+			Tabs:   tabs,
+			Active: cleanActive(s.state.Active, tabs),
+			MRU:    sanitizePaths(s.state.OpenHistory),
+		}}
+		s.state.ActiveGroup = "group-1"
+	} else {
+		s.state.Groups = sanitizeGroups(s.state.Groups)
+	}
+	s.state.ActiveGroup = cleanGroupID(s.state.ActiveGroup)
+	if !containsGroupID(s.state.Groups, s.state.ActiveGroup) {
+		s.state.ActiveGroup = s.state.Groups[0].ID
+	}
+	s.syncLegacyFromActiveGroup()
+}
+
+func defaultGroups() []EditorGroup {
+	return []EditorGroup{{
+		ID:     "group-1",
+		Tabs:   []string{WelcomeInput},
+		Active: WelcomeInput,
+		MRU:    []string{WelcomeInput},
+	}}
+}
+
+func sanitizeGroups(groups []EditorGroup) []EditorGroup {
+	result := make([]EditorGroup, 0, min(len(groups), maxGroups))
+	seen := make(map[string]struct{}, len(groups))
+	for _, group := range groups {
+		id := cleanGroupID(group.ID)
+		if id == "" {
+			id = fmt.Sprintf("group-%d", len(result)+1)
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		group.ID = id
+		group = normalizeGroup(group, group.Active)
+		seen[id] = struct{}{}
+		result = append(result, group)
+		if len(result) == maxGroups {
+			break
+		}
+	}
+	if len(result) == 0 {
+		return defaultGroups()
+	}
+	return result
+}
+
+func normalizeGroup(group EditorGroup, previousActive string) EditorGroup {
+	group.Tabs = sanitizePaths(group.Tabs)
+	group.Active = cleanRelative(group.Active)
+	if group.Active == "" || !contains(group.Tabs, group.Active) {
+		if contains(group.Tabs, previousActive) {
+			group.Active = previousActive
+		} else if len(group.Tabs) > 0 {
+			group.Active = group.Tabs[0]
+		} else {
+			group.Active = ""
+		}
+	}
+	group.MRU = sanitizePaths(group.MRU, maxHistory)
+	filteredMRU := group.MRU[:0]
+	for _, value := range group.MRU {
+		if contains(group.Tabs, value) && !contains(filteredMRU, value) {
+			filteredMRU = append(filteredMRU, value)
+		}
+	}
+	group.MRU = filteredMRU
+	if group.Active != "" && group.Active != previousActive {
+		group.MRU = prependUnique(group.MRU, group.Active, maxHistory)
+	}
+	return group
+}
+
+func cleanActive(value string, tabs []string) string {
+	value = cleanRelative(value)
+	if contains(tabs, value) {
+		return value
+	}
+	if len(tabs) > 0 {
+		return tabs[0]
+	}
+	return ""
+}
+
+func cleanGroupID(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return ""
+	}
+	return value
+}
+
+func containsGroupID(groups []EditorGroup, id string) bool {
+	for _, group := range groups {
+		if group.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func cloneGroups(groups []EditorGroup) []EditorGroup {
+	result := make([]EditorGroup, len(groups))
+	for index, group := range groups {
+		result[index] = EditorGroup{
+			ID:     group.ID,
+			Tabs:   cloneStrings(group.Tabs),
+			Active: group.Active,
+			MRU:    cloneStrings(group.MRU),
+		}
+	}
+	return result
+}
+
+func (s *Store) ensureGroups() {
+	if len(s.state.Groups) == 0 {
+		s.state.Groups = defaultGroups()
+	}
+	if !containsGroupID(s.state.Groups, s.state.ActiveGroup) {
+		s.state.ActiveGroup = s.state.Groups[0].ID
+	}
+}
+
+func (s *Store) groupIndex(id string) int {
+	for index, group := range s.state.Groups {
+		if group.ID == id {
+			return index
+		}
+	}
+	return 0
+}
+
+func (s *Store) syncLegacyFromActiveGroup() {
+	s.ensureGroups()
+	group := s.state.Groups[s.groupIndex(s.state.ActiveGroup)]
+	s.state.Tabs = cloneStrings(group.Tabs)
+	s.state.Active = group.Active
 }
 
 func sanitizeSettings(settings Settings) Settings {
@@ -287,7 +479,7 @@ func sanitizeSettings(settings Settings) Settings {
 	if settings.TerminalHeight < 100 || settings.TerminalHeight > 1200 {
 		settings.TerminalHeight = 245
 	}
-	if settings.SidebarWidth < 160 || settings.SidebarWidth > 800 {
+	if settings.SidebarWidth < 170 || settings.SidebarWidth > 800 {
 		settings.SidebarWidth = 300
 	}
 	settings.SecondaryPath = cleanRelative(settings.SecondaryPath)
@@ -297,7 +489,11 @@ func sanitizeSettings(settings Settings) Settings {
 	return settings
 }
 
-func sanitizePaths(values []string, limit int) []string {
+func sanitizePaths(values []string, requestedLimit ...int) []string {
+	limit := maxTabs
+	if len(requestedLimit) > 0 && requestedLimit[0] > 0 {
+		limit = requestedLimit[0]
+	}
 	result := make([]string, 0, min(len(values), limit))
 	for _, value := range values {
 		value = cleanRelative(value)

@@ -1,0 +1,25 @@
+plugins {
+    id 'java'
+    id "org.example.release" version "${releaseVersion}"
+}
+
+// This comment must not be parsed as operators.
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    implementation group: 'org.example', name: "library", version: '1.2.3'
+}
+
+def banner = """
+Release ${project.version} with status $buildStatus
+"""
+
+/* Multi-line comments
+   retain their state. */
+tasks.register('printVersion', Copy) {
+    doLast {
+        println "version=${project.version}"
+    }
+}

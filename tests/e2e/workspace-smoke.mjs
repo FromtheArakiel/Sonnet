@@ -93,18 +93,98 @@ const expression = `(async () => {
   const goModRow = [...document.querySelectorAll(".tree-row")].find((row) => row.dataset.path === "go.mod");
   goModRow?.click();
   report.fileTabIcon = await waitFor(() =>
-    Boolean(document.querySelector(".tab.active .tab-file-icon.codicon"))
+    Boolean(document.querySelector("#tabbar .tab.active .tab-file-icon.codicon"))
   );
+
+  const names = (root) =>
+    [...root.querySelectorAll(".tab .tab-name")].map((item) => item.textContent);
+  const activeName = (root) =>
+    root.querySelector(".tab.active .tab-name")?.textContent || "";
+  const tabNamed = (root, name) =>
+    [...root.querySelectorAll(".tab")].find(
+      (tab) => tab.querySelector(".tab-name")?.textContent === name,
+    );
+  const left = document.querySelector("#tabbar");
+  const right = document.querySelector("#split-tabbar");
+
+  tabNamed(left, "欢迎")?.querySelector(".tab-close")?.click();
+  report.initialWelcomeClosed = await waitFor(() =>
+    !names(left).includes("欢迎") && activeName(left) === "go.mod"
+  );
+
   document.querySelector("#split-editor-button").click();
   report.splitEditor = await waitFor(() =>
     !document.querySelector("#split-editor-shell").hidden &&
-    document.querySelectorAll(".editors .monaco-editor").length >= 2
+    document.querySelectorAll(".editors .monaco-editor").length >= 2 &&
+    activeName(left) === "go.mod" &&
+    activeName(right) === "go.mod"
   );
+  report.afterSplitState = { left: names(left), right: names(right) };
+
   const goSumRow = [...document.querySelectorAll(".tree-row")].find((row) => row.dataset.path === "go.sum");
   goSumRow?.click();
   report.splitDifferentFiles = await waitFor(() =>
-    document.querySelector(".tab.active .tab-name")?.textContent === "go.mod" &&
-    document.querySelector(".split-tab.active .tab-name")?.textContent === "go.sum"
+    activeName(left) === "go.mod" &&
+    activeName(right) === "go.sum"
+  );
+  report.afterGoSumState = {
+    row: Boolean(goSumRow),
+    left: names(left),
+    right: names(right),
+    leftActive: activeName(left),
+    rightActive: activeName(right),
+  };
+
+  const tsconfigRow = [...document.querySelectorAll(".tree-row")].find((row) => row.dataset.path === "tsconfig.json");
+  tsconfigRow?.click();
+  report.rightGroupKeepsTabs = await waitFor(() =>
+    activeName(right) === "tsconfig.json" &&
+    ["go.mod", "go.sum", "tsconfig.json"].every((name) => names(right).includes(name))
+  );
+
+  tabNamed(left, "go.mod")?.click();
+  report.leftTabDoesNotReplaceRight = await waitFor(() =>
+    activeName(left) === "go.mod" &&
+    activeName(right) === "tsconfig.json" &&
+    ["go.mod", "go.sum", "tsconfig.json"].every((name) => names(right).includes(name))
+  );
+
+  tabNamed(right, "go.sum")?.click();
+  report.rightTabDoesNotReplaceLeft = await waitFor(() =>
+    activeName(right) === "go.sum" && activeName(left) === "go.mod"
+  );
+
+  document.querySelector("#split-editor-button").click();
+  report.splitDoesNotToggleGroups = await waitFor(() =>
+    !document.querySelector("#split-editor-shell").hidden &&
+    names(right).length === 3
+  );
+
+  document.querySelector('.menubar [data-menu="help"]').click();
+  await waitFor(() => !document.querySelector("#menubar-popover").hidden);
+  document.querySelector('#menubar-popover [data-command="help.welcome"]').click();
+  report.welcomeBelongsToActiveGroup = await waitFor(() =>
+    activeName(right) === "欢迎" &&
+    document.querySelector("#welcome").parentElement?.id === "split-editor-shell" &&
+    !document.querySelector("#editor").hidden
+  );
+
+  tabNamed(right, "欢迎")?.querySelector(".tab-close")?.click();
+  report.closeRightTabStaysInRightGroup = await waitFor(() =>
+    activeName(right) === "go.sum" &&
+    !names(right).includes("欢迎") &&
+    activeName(left) === "go.mod"
+  );
+
+  tabNamed(right, "go.sum")?.querySelector(".tab-close")?.click();
+  await waitFor(() => activeName(right) === "tsconfig.json" && names(right).length === 2);
+  tabNamed(right, "tsconfig.json")?.querySelector(".tab-close")?.click();
+  await waitFor(() => activeName(right) === "go.mod" && names(right).length === 1);
+  tabNamed(right, "go.mod")?.querySelector(".tab-close")?.click();
+  report.emptyRightGroupRemoved = await waitFor(() =>
+    document.querySelector("#split-editor-shell").hidden &&
+    activeName(left) === "go.mod" &&
+    names(left).length >= 1
   );
 
   document.querySelector('.menubar [data-menu="terminal"]').click();
@@ -121,7 +201,7 @@ const expression = `(async () => {
   await waitFor(() => !document.querySelector("#menubar-popover").hidden);
   document.querySelector('#menubar-popover [data-command="help.welcome"]').click();
   report.welcomeCommand = await waitFor(() =>
-    Boolean(document.querySelector(".welcome-tab.active")) &&
+    Boolean(document.querySelector("#tabbar .welcome-tab.active")) &&
     !document.querySelector("#welcome").hidden &&
     document.querySelector("#editor").hidden
   );

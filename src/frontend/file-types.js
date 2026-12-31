@@ -19,6 +19,9 @@ export function languageName(filePath) {
     go: "Go",
     groovy: "Groovy",
     gradle: "Gradle (Groovy)",
+    gvy: "Groovy",
+    gy: "Groovy",
+    gsh: "Groovy",
     py: "Python",
     java: "Java",
     c: "C",
@@ -40,11 +43,61 @@ export function languageName(filePath) {
   return names[extension] || "纯文本";
 }
 
+export function languageId(filePath) {
+  const name = filePath.split("/").pop() || "";
+  if (name === "Jenkinsfile") {
+    return "groovy";
+  }
+  const extension = name.includes(".")
+    ? name.split(".").pop().toLowerCase()
+    : "";
+  const ids = {
+    js: "javascript",
+    cjs: "javascript",
+    mjs: "javascript",
+    jsx: "javascript",
+    ts: "typescript",
+    tsx: "typescript",
+    json: "json",
+    html: "html",
+    htm: "html",
+    css: "css",
+    scss: "scss",
+    less: "less",
+    md: "markdown",
+    mdx: "markdown",
+    go: "go",
+    groovy: "groovy",
+    gradle: "groovy",
+    gvy: "groovy",
+    gy: "groovy",
+    gsh: "groovy",
+    py: "python",
+    java: "java",
+    c: "c",
+    h: "c",
+    cpp: "cpp",
+    cs: "csharp",
+    rs: "rust",
+    php: "php",
+    rb: "ruby",
+    sh: "shell",
+    bash: "shell",
+    ps1: "powershell",
+    yml: "yaml",
+    yaml: "yaml",
+    xml: "xml",
+    sql: "sql",
+    txt: "plaintext",
+  };
+  return ids[extension] || "plaintext";
+}
+
 export function fileIconName(name) {
   const extension = name.includes(".") ? name.split(".").pop().toLowerCase() : "";
   if (
     [
-      "js", "jsx", "ts", "tsx", "go", "py", "java", "groovy", "gradle", "c", "h", "cpp",
+      "js", "jsx", "ts", "tsx", "go", "py", "java", "groovy", "gradle", "gvy", "gy", "gsh", "c", "h", "cpp",
       "cs", "rs", "php", "rb", "sh", "bash", "ps1", "sql", "html", "css", "scss", "less",
       "vue", "svelte",
     ].includes(extension)

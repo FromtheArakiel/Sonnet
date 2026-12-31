@@ -5,13 +5,18 @@ import { QuickOpen } from "./quick-open.js";
 import { CommandPalette } from "./command-palette.js";
 import { Dialogs } from "./dialogs.js";
 import { registerGradleGroovy } from "./gradle-language.js";
-import { fileIconName, languageName } from "./file-types.js";
+import { fileIconName, languageId, languageName } from "./file-types.js";
 import { buildCommandList, menuDefinitions } from "./menu-config.js";
 import { TerminalController } from "./terminal-controller.js";
 import { executeWorkbenchCommand } from "./workbench-commands.js";
 import { WorkbenchLayout } from "./workbench-layout.js";
 import { ExplorerController } from "./explorer-controller.js";
 import { MenubarController } from "./menubar-controller.js";
+import {
+  EditorGroups,
+  WELCOME_INPUT,
+  normalizeEditorGroups,
+} from "./editor-groups.js";
 import "katex/dist/katex.min.css";
 import "highlight.js/styles/github-dark-dimmed.css";
 import "./styles.css";
@@ -112,6 +117,7 @@ const elements = {
   splitEditorButton: requiredButton("#split-editor-button"),
   splitEditorShell: requiredElement("#split-editor-shell"),
   splitTabbar: requiredElement("#split-tabbar"),
+  splitBreadcrumbs: requiredElement("#split-breadcrumbs"),
   splitEditor: requiredElement("#split-editor"),
   workspaceSectionToggle: requiredButton("#workspace-section-toggle"),
   sidebarResizer: requiredElement("#sidebar-resizer"),
@@ -127,6 +133,8 @@ let editorState = {
   tabs: [],
   active: "",
   openHistory: [],
+  groups: [{ id: "group-1", tabs: [WELCOME_INPUT], active: WELCOME_INPUT, mru: [WELCOME_INPUT] }],
+  activeGroup: "group-1",
   settings: {
     markdownLayout: "editor",
     scrollSync: true,
@@ -145,10 +153,9 @@ let editorState = {
 };
 let currentDocument = null;
 let editor;
-const paneEditors = [undefined, undefined];
-const paneDocuments = [null, null];
-let activePane = 0;
-let splitEnabled = false;
+let editorGroups;
+const groupRuntimes = new Map();
+const documentModels = new Map();
 let previewRenderer;
 let previewRendererPromise;
 let diffEditor;
@@ -168,6 +175,8 @@ let treeRefreshTimer;
 let diskSyncTimer;
 let previewTimer;
 let explorerController;
+/** @type {Promise<typeof editorState>} */
+let editorStatePersistQueue = Promise.resolve(editorState);
 const dirty = () =>
   Boolean(currentDocument && currentDocument.model.getAlternativeVersionId() !== currentDocument.savedVersion);
 
@@ -191,9 +200,25 @@ async function request(path, options = {}) {
 }
 
 function normalizeEditorState(value) {
+  const legacyTabs = Array.isArray(value?.tabs) ? value.tabs : [];
+  let groups = Array.isArray(value?.groups) && value.groups.length
+    ? value.groups
+    : [{
+        id: "group-1",
+        tabs: legacyTabs.length ? legacyTabs : (value?.settings?.welcomeClosed === false ? [WELCOME_INPUT] : []),
+        active: value?.active || (legacyTabs.length ? legacyTabs[0] : ""),
+        mru: [],
+      }];
+  const normalized = normalizeEditorGroups(groups, value?.activeGroup, 2);
+  const activeModel =
+    normalized.groups.find((group) => group.id === normalized.activeGroup) ||
+    normalized.groups[0];
   return {
     ...value,
-    tabs: Array.isArray(value?.tabs) ? value.tabs : [],
+    tabs: activeModel.tabs,
+    active: activeModel.active,
+    groups: normalized.groups,
+    activeGroup: normalized.activeGroup,
     openHistory: Array.isArray(value?.openHistory) ? value.openHistory : [],
     recent: Array.isArray(value?.recent) ? value.recent : [],
     settings: { ...editorState.settings, ...(value?.settings || {}) },
@@ -268,6 +293,11 @@ async function initialize() {
     ensureTerminalContent: () => terminalController.ensureActive(),
   });
   editorState = normalizeEditorState(session.editor);
+  editorGroups = new EditorGroups(
+    editorState.groups,
+    editorState.activeGroup,
+    2,
+  );
   elements.workspaceName.textContent = session.name ? `${session.name} — Sonnet` : "Sonnet";
   elements.workspaceCaption.textContent = session.name || "未打开文件夹";
   elements.workspaceCaption.title = session.workspace || "";
@@ -308,7 +338,7 @@ async function initialize() {
   explorerController = new ExplorerController({
     tree: elements.tree,
     request,
-    onOpenFile: (path, row) => openDocument(path, row),
+    onOpenFile: (path) => openDocument(path),
     onRename: () => void renameSelection(),
     onDelete: () => void deleteSelection(),
     onMove: (from, to) => void movePath(from, to),
@@ -323,18 +353,8 @@ async function initialize() {
   await loadWorkspaceTree();
   subscribeEvents();
   renderTabs();
-  if (editorState.active && !(editorState.settings.welcomeActive && !editorState.settings.welcomeClosed)) {
-    await openDocument(editorState.active, null, false);
-  }
-  if (
-    editorState.settings.editorSplit &&
-    editorState.settings.secondaryPath &&
-    currentDocument
-  ) {
-    await enableEditorSplit(editorState.settings.secondaryPath, false);
-    await switchActivePane(0);
-  }
-  if (editorState.active && editorState.settings.comparePath) {
+  await restoreEditorGroups();
+  if (currentDocument && editorState.settings.comparePath) {
     await enterCompare(editorState.settings.comparePath, false);
   }
   if (editorState.settings.panelVisible) {
@@ -342,214 +362,185 @@ async function initialize() {
   }
 }
 
-async function persistEditorState(update) {
-  const next = {
-    tabs: update.tabs ?? editorState.tabs,
-    active: update.active ?? editorState.active,
-    settings: update.settings ?? editorState.settings,
-  };
-  editorState = await request("/api/editor/session", {
-    method: "PUT",
-    body: JSON.stringify(next),
-  });
-  renderTabs();
-  return editorState;
+async function persistEditorState(update = {}) {
+  const persist = editorStatePersistQueue
+    .catch(() => {})
+    .then(async () => {
+      const next = {
+        groups: update.groups ?? editorGroups?.toJSON() ?? editorState.groups,
+        activeGroup:
+          update.activeGroup ??
+          editorGroups?.activeGroupId ??
+          editorState.activeGroup,
+        settings: update.settings ?? editorState.settings,
+      };
+      editorState = normalizeEditorState(
+        await request("/api/editor/session", {
+          method: "PUT",
+          body: JSON.stringify(next),
+        }),
+      );
+      renderTabs();
+      return editorState;
+    });
+  editorStatePersistQueue = persist;
+  return persist;
+}
+
+function primaryGroup() {
+  return editorGroups.groups[0];
+}
+
+function secondaryGroup() {
+  return editorGroups.groups[1];
 }
 
 function renderTabs() {
-  elements.tabbar.replaceChildren();
-  if (!editorState.settings.welcomeClosed) {
-    const welcomeTab = document.createElement("div");
-    const welcomeActive = editorState.settings.welcomeActive && !editorState.settings.welcomeClosed;
-    welcomeTab.className = `tab welcome-tab${welcomeActive ? " active" : ""}`;
-    welcomeTab.setAttribute("role", "tab");
-    welcomeTab.setAttribute("aria-selected", String(welcomeActive));
-    welcomeTab.tabIndex = 0;
-    const logo = document.createElement("img");
-    logo.className = "tab-file-icon tab-sonnet-icon";
-    logo.src = "/favicon.svg";
-    logo.alt = "";
-    const name = document.createElement("span");
-    name.className = "tab-name";
-    name.textContent = "欢迎";
-    const close = document.createElement("button");
-    close.type = "button";
-    close.className = "tab-close";
-    close.title = "关闭欢迎页";
-    close.textContent = "×";
-    close.addEventListener("click", (event) => {
-      event.stopPropagation();
-      void closeWelcomeTab();
-    });
-    welcomeTab.addEventListener("click", () => void activateWelcomeTab());
-    welcomeTab.append(logo, name, close);
-    elements.tabbar.append(welcomeTab);
+  renderGroupTabs(primaryGroup(), elements.tabbar, "未打开文件");
+  const secondary = secondaryGroup();
+  renderGroupTabs(secondary, elements.splitTabbar, "拆分编辑器组");
+  elements.splitEditorShell.hidden = !secondary;
+  elements.editors.classList.toggle("editor-pane-split", Boolean(secondary));
+  elements.splitEditorButton.classList.toggle("checked", Boolean(secondary));
+  elements.splitEditorButton.title = secondary
+    ? "已达两个编辑器组上限"
+    : "拆分编辑器到右侧";
+}
+
+function renderGroupTabs(group, container, placeholderText) {
+  container.replaceChildren();
+  container.classList.toggle("active-group", group?.id === editorGroups.activeGroupId);
+  if (!group) {
+    return;
   }
-  const visibleTabs = splitEnabled && paneDocuments[0]
-    ? [paneDocuments[0].path]
-    : editorState.tabs;
-  if (!visibleTabs.length && editorState.settings.welcomeClosed) {
+  if (!group.tabs.length) {
     const placeholder = document.createElement("div");
     placeholder.className = "tab-placeholder";
-    placeholder.textContent = "未打开文件";
-    elements.tabbar.append(placeholder);
+    placeholder.textContent = placeholderText;
+    container.append(placeholder);
+    return;
   }
-  for (const filePath of visibleTabs) {
+  for (const input of group.tabs) {
+    const active = input === group.active;
+    const welcome = input === WELCOME_INPUT;
     const tab = document.createElement("div");
-    const active = splitEnabled
-      ? filePath === paneDocuments[0]?.path
-      : !editorState.settings.welcomeActive &&
-        filePath === (currentDocument?.path || editorState.active);
-    tab.className = `tab${active ? " active" : ""}`;
+    tab.className = `tab${welcome ? " welcome-tab" : ""}${active ? " active" : ""}`;
     tab.setAttribute("role", "tab");
-    tab.setAttribute("aria-selected", String(filePath === editorState.active));
-    tab.title = filePath;
-    tab.tabIndex = 0;
+    tab.setAttribute("aria-selected", String(active));
+    tab.title = welcome ? "欢迎" : input;
+    tab.tabIndex = active ? 0 : -1;
+    tab.dataset.input = input;
 
-    const dot = document.createElement("span");
-    const fileDirty = paneDocuments.some(
-      (documentValue) =>
-        documentValue?.path === filePath &&
-        documentValue.model.getAlternativeVersionId() !== documentValue.savedVersion,
-    );
-    dot.className = `tab-dot${fileDirty ? " dirty" : ""}`;
-    const icon = document.createElement("span");
-    icon.className = `tab-file-icon codicon ${fileIconName(filePath.split("/").pop() || "")}`;
+    let icon;
+    if (welcome) {
+      icon = document.createElement("img");
+      icon.className = "tab-file-icon tab-sonnet-icon";
+      icon.src = "/favicon.svg";
+      icon.alt = "";
+    } else {
+      icon = document.createElement("span");
+      icon.className =
+        `tab-file-icon codicon ${fileIconName(input.split("/").pop() || "")}`;
+    }
     const name = document.createElement("span");
     name.className = "tab-name";
-    name.textContent = filePath.split("/").pop() || filePath;
+    name.textContent = welcome ? "欢迎" : input.split("/").pop() || input;
+    const dot = document.createElement("span");
+    const documentValue = documentModels.get(input);
+    const fileDirty =
+      documentValue &&
+      documentValue.model.getAlternativeVersionId() !== documentValue.savedVersion;
+    dot.className = `tab-dot${fileDirty ? " dirty" : ""}`;
     const close = document.createElement("button");
     close.type = "button";
     close.className = "tab-close";
-    close.title = "关闭";
-    close.setAttribute("aria-label", `关闭 ${filePath}`);
+    close.title = welcome ? "关闭欢迎页" : "关闭";
+    close.setAttribute("aria-label", `关闭 ${welcome ? "欢迎页" : input}`);
     close.textContent = "×";
     close.addEventListener("click", (event) => {
       event.stopPropagation();
-      void closeTab(filePath);
+      void closeTab(group.id, input);
     });
-    tab.addEventListener("click", () => void openDocument(filePath));
+    tab.addEventListener("click", () => void activateInput(group.id, input));
     tab.addEventListener("keydown", (event) => {
       if (event.key === "Enter" || event.key === " ") {
         event.preventDefault();
-        void openDocument(filePath);
+        void activateInput(group.id, input);
       }
     });
     tab.addEventListener("auxclick", (event) => {
       if (event.button === 1) {
-        void closeTab(filePath);
+        void closeTab(group.id, input);
       }
     });
     tab.append(icon, name, dot, close);
-    elements.tabbar.append(tab);
+    container.append(tab);
   }
-  renderSplitTabbar();
-}
-
-function renderSplitTabbar() {
-  elements.splitTabbar.replaceChildren();
-  if (!splitEnabled) {
-    elements.splitTabbar.hidden = true;
-    return;
-  }
-  elements.splitTabbar.hidden = false;
-  const documentValue = paneDocuments[1];
-  if (!documentValue) {
-    const empty = document.createElement("div");
-    empty.className = "split-tab-placeholder";
-    empty.textContent = "拆分编辑器";
-    elements.splitTabbar.append(empty);
-    return;
-  }
-  const tab = document.createElement("div");
-  tab.className = `split-tab${activePane === 1 ? " active" : ""}`;
-  const icon = document.createElement("span");
-  icon.className = `tab-file-icon codicon ${fileIconName(documentValue.path.split("/").pop() || "")}`;
-  const name = document.createElement("span");
-  name.className = "tab-name";
-  name.textContent = documentValue.path.split("/").pop() || documentValue.path;
-  const dirty = document.createElement("span");
-  const paneDirty =
-    documentValue.model.getAlternativeVersionId() !== documentValue.savedVersion;
-  dirty.className = `tab-dot${paneDirty ? " dirty" : ""}`;
-  const close = document.createElement("button");
-  close.type = "button";
-  close.className = "tab-close";
-  close.textContent = "×";
-  close.title = "关闭拆分编辑器";
-  close.addEventListener("click", () => void disableEditorSplit());
-  tab.addEventListener("click", () => void switchActivePane(1));
-  tab.append(icon, name, dirty, close);
-  elements.splitTabbar.append(tab);
 }
 
 function updateWelcomeVisibility() {
-  const show = Boolean(
-    editorState.settings.welcomeActive &&
-    !editorState.settings.welcomeClosed &&
-    !currentDocument,
-  );
-  elements.welcome.hidden = !show;
-  if (show) {
-    elements.editor.hidden = true;
-    elements.previewShell.hidden = true;
-    elements.diffShell.hidden = true;
-    elements.splitEditorShell.hidden = true;
+  const active = editorGroups.activeGroup;
+  const primary = primaryGroup();
+  const welcomeGroup =
+    active?.active === WELCOME_INPUT
+      ? active
+      : primary?.active === WELCOME_INPUT
+        ? primary
+        : null;
+  const show = Boolean(welcomeGroup);
+  if (welcomeGroup && welcomeGroup.id !== primaryGroup()?.id && show) {
+    elements.splitEditorShell.append(elements.welcome);
+  } else if (elements.welcome.parentElement !== elements.editors) {
+    elements.editors.append(elements.welcome);
   }
+  elements.welcome.hidden = !show;
+  elements.welcome.dataset.group = welcomeGroup?.id || "";
+  const primaryFile = primary?.active && primary.active !== WELCOME_INPUT;
+  const secondary = secondaryGroup();
+  const secondaryFile = secondary?.active && secondary.active !== WELCOME_INPUT;
+  const split = Boolean(secondary);
+  const layout = editorState.settings.markdownLayout || "editor";
+  elements.editor.hidden =
+    !primaryFile || Boolean(compareDocument) || (!split && layout === "preview");
+  elements.previewShell.hidden =
+    !primaryFile ||
+    Boolean(compareDocument) ||
+    split ||
+    !isMarkdown(primary.active) ||
+    layout === "editor";
+  elements.diffShell.hidden = !compareDocument;
+  elements.splitEditor.hidden = !secondaryFile;
 }
 
 async function activateWelcomeTab() {
-  if (editorState.settings.welcomeClosed) {
-    return;
-  }
-  if (compareDocument) {
-    await exitCompare(false);
-  }
-  editorState.settings.welcomeActive = true;
-  elements.welcome.hidden = false;
-  elements.editor.hidden = true;
-  elements.previewShell.hidden = true;
-  elements.diffShell.hidden = true;
-  elements.splitEditorShell.hidden = true;
-  try {
-    await persistEditorState({
-      settings: { ...editorState.settings, welcomeActive: true },
-    });
-  } catch (error) {
-    setStatus(errorMessage(error), true);
+  const group = editorGroups.activeGroup;
+  if (group.tabs.includes(WELCOME_INPUT)) {
+    await activateInput(group.id, WELCOME_INPUT);
   }
 }
 
 async function closeWelcomeTab() {
-  editorState.settings.welcomeClosed = true;
-  editorState.settings.welcomeActive = false;
-  try {
-    await persistEditorState({
-      settings: {
-        ...editorState.settings,
-        welcomeClosed: true,
-        welcomeActive: false,
-      },
-    });
-  } catch (error) {
-    setStatus(errorMessage(error), true);
-  }
-  if (currentDocument) {
-    applyMarkdownLayout();
-    editor?.focus();
-  } else {
-    elements.welcome.hidden = true;
-    if (editorState.active) {
-      await openDocument(editorState.active, null, false);
-    }
+  const group = editorGroups.groups.find((candidate) =>
+    candidate.tabs.includes(WELCOME_INPUT),
+  );
+  if (group) {
+    await closeTab(group.id, WELCOME_INPUT);
   }
 }
 
-async function closeTab(filePath) {
-  if (currentDocument?.path === filePath && dirty()) {
+async function closeTab(groupId, input) {
+  const group = editorGroups.getGroup(groupId);
+  if (!group?.tabs.includes(input)) {
+    return;
+  }
+  const documentValue = documentModels.get(input);
+  const documentDirty =
+    documentValue &&
+    documentValue.model.getAlternativeVersionId() !== documentValue.savedVersion;
+  if (documentDirty && editorGroups.references(input) === 1) {
     const confirmed = await dialogs.confirm({
       title: "关闭编辑器",
-      message: `“${filePath}”有未保存的更改。关闭后这些更改将丢失。`,
+      message: `“${input}”有未保存的更改。关闭后这些更改将丢失。`,
       confirmLabel: "不保存并关闭",
       danger: true,
     });
@@ -557,200 +548,137 @@ async function closeTab(filePath) {
       return;
     }
   }
-  const tabs = editorState.tabs.filter((value) => value !== filePath);
-  let active = editorState.active;
-  if (active === filePath) {
-    const index = editorState.tabs.indexOf(filePath);
-    active = tabs[Math.min(index, tabs.length - 1)] || "";
-  }
+
   try {
-    await persistEditorState({ tabs, active });
-    if (currentDocument?.path === filePath) {
-      if (splitEnabled && activePane === 1) {
-        clearPaneDocument(1);
-        await disableEditorSplit(false);
-      } else {
-        clearCurrentDocument();
-        if (splitEnabled && paneDocuments[1]) {
-          await switchActivePane(1);
-        }
-      }
+    const result = editorGroups.close(groupId, input);
+    if (result.removedGroupId) {
+      disposeGroupRuntime(result.removedGroupId);
+      attachGroupModel(editorGroups.activeGroup.id);
     }
-    if (active) {
-      await openDocument(active, null, false);
+    const remainingGroup = editorGroups.getGroup(groupId);
+    if (remainingGroup) {
+      attachGroupModel(groupId);
     }
+    disposeModelIfUnused(input);
+    syncActiveEditor();
+    renderTabs();
+    await persistEditorState();
+    focusActiveEditor();
   } catch (error) {
     setStatus(errorMessage(error), true);
   }
 }
 
-async function openDocument(filePath, row = null, persist = true, paneOverride = null) {
-  const targetPane = paneOverride ?? (splitEnabled ? activePane : 0);
-  const paneDocument = paneDocuments[targetPane];
-  if (paneDocument?.path === filePath) {
-    await switchActivePane(targetPane);
-    if (editorState.settings.welcomeActive) {
-      editorState.settings.welcomeActive = false;
-      elements.welcome.hidden = true;
-      applyMarkdownLayout();
-      if (persist) {
-        await persistEditorState({
-          settings: { ...editorState.settings, welcomeActive: false },
-        }).catch((error) => setStatus(errorMessage(error), true));
+async function loadDocument(filePath) {
+  if (documentModels.has(filePath)) {
+    return documentModels.get(filePath);
+  }
+  const documentValue = await request(
+    `/api/files?path=${encodeURIComponent(filePath)}`,
+  );
+  if (documentValue.binary) {
+    setStatus(`“${filePath}”是二进制文件，不能在文本编辑器中打开`, true);
+    return null;
+  }
+  const model = monaco.editor.createModel(
+    documentValue.content,
+    languageId(documentValue.path),
+    monaco.Uri.parse(`sonnet:///workspace/${encodeFilePath(documentValue.path)}`),
+  );
+  const documentModel = {
+    path: documentValue.path,
+    revision: documentValue.revision,
+    savedVersion: model.getAlternativeVersionId(),
+    encoding: documentValue.encoding,
+    lineEnding: documentValue.lineEnding,
+    model,
+  };
+  documentModels.set(documentValue.path, documentModel);
+  return documentModel;
+}
+
+async function activateInput(groupId, input, persist = true, focus = true) {
+  if (compareDocument) {
+    await exitCompare(false);
+  }
+  if (input !== WELCOME_INPUT && !documentModels.has(input)) {
+    try {
+      const documentValue = await loadDocument(input);
+      if (!documentValue) {
+        return false;
       }
+    } catch (error) {
+      setStatus(errorMessage(error), true);
+      return false;
+    }
+  }
+  if (!editorGroups.activate(groupId, input)) {
+    return false;
+  }
+  attachGroupModel(groupId);
+  syncActiveEditor();
+  if (currentDocument) {
+    explorerController?.select(currentDocument.path);
+  }
+  renderTabs();
+  if (persist) {
+    try {
+      await persistEditorState();
+    } catch (error) {
+      setStatus(errorMessage(error), true);
+    }
+  }
+  if (focus) {
+    focusActiveEditor();
+  }
+  return true;
+}
+
+async function openDocument(filePath, row = null, persist = true) {
+  const groupId = editorGroups.activeGroupId;
+  try {
+    const documentValue = await loadDocument(filePath);
+    if (!documentValue) {
+      return;
     }
     if (compareDocument) {
-      await exitCompare();
+      await exitCompare(false);
     }
-    editor?.focus();
-    return;
-  }
-  const paneIsDirty =
-    paneDocument &&
-    paneDocument.model.getAlternativeVersionId() !== paneDocument.savedVersion;
-  if (paneIsDirty) {
-    const confirmed = await dialogs.confirm({
-      title: "切换编辑器",
-      message: `“${paneDocument.path}”有未保存的更改，仍要打开其他文件吗？`,
-      confirmLabel: "放弃并打开",
-      danger: true,
-    });
-    if (!confirmed) {
-      return;
-    }
-  }
-  try {
-    const documentValue = await request(`/api/files?path=${encodeURIComponent(filePath)}`);
-    if (documentValue.binary) {
-      setStatus(`“${filePath}”是二进制文件，不能在文本编辑器中打开`, true);
-      return;
-    }
-    const instance = ensureEditor(targetPane);
-    const previous = paneDocuments[targetPane];
-    instance.setModel(null);
-    previous?.model.dispose();
-    paneDocuments[targetPane] = null;
-    activePane = targetPane;
-    editor = instance;
-    const uriRoot = targetPane === 1 ? "split" : "workspace";
-    const model = monaco.editor.createModel(
-      documentValue.content,
-      undefined,
-      monaco.Uri.parse(`sonnet:///${uriRoot}/${encodeFilePath(documentValue.path)}`),
-    );
-    currentDocument = {
-      path: documentValue.path,
-      revision: documentValue.revision,
-      savedVersion: model.getAlternativeVersionId(),
-      encoding: documentValue.encoding,
-      lineEnding: documentValue.lineEnding,
-      model,
-    };
-    paneDocuments[targetPane] = currentDocument;
-    editor.setModel(model);
-    editor.updateOptions({ readOnly: false });
-
+    editorGroups.open(groupId, documentValue.path);
+    attachGroupModel(groupId);
+    syncActiveEditor();
     explorerController?.select(documentValue.path);
-    elements.welcome.hidden = true;
-    editorState.settings.welcomeActive = false;
-    elements.editor.hidden = false;
-    elements.splitEditorShell.hidden = !splitEnabled;
-    elements.editor.style.display = "";
-    elements.saveButton.disabled = false;
-    elements.compareButton.disabled = false;
-    const markdown = isMarkdown(documentValue.path);
-    elements.previewButton.disabled = !markdown || splitEnabled;
-    hideExternalNotice();
-    updateDirtyState();
-    applyMarkdownLayout();
-    renderBreadcrumbs();
-    await maybeRenderMarkdown();
+    renderTabs();
     if (persist) {
-      const tabs = editorState.tabs.includes(documentValue.path)
-        ? editorState.tabs
-        : [...editorState.tabs, documentValue.path];
-      await persistEditorState({
-        tabs,
-        active: documentValue.path,
-        settings: {
-          ...editorState.settings,
-          welcomeActive: false,
-          secondaryPath:
-            splitEnabled && activePane === 1
-              ? documentValue.path
-              : editorState.settings.secondaryPath,
-        },
-      });
+      await persistEditorState();
     }
-    editor.focus();
+    const lineNumber = Number(row);
+    if (Number.isInteger(lineNumber) && lineNumber > 0 && editor) {
+      editor.setPosition({ lineNumber, column: 1 });
+      editor.revealLineInCenter(lineNumber);
+    }
+    focusActiveEditor();
   } catch (error) {
     setStatus(errorMessage(error), true);
   }
-}
-
-function clearPaneDocument(pane = activePane) {
-  const oldDocument = paneDocuments[pane];
-  const instance = paneEditors[pane];
-  instance?.setModel(null);
-  oldDocument?.model.dispose();
-  paneDocuments[pane] = null;
-  if (activePane === pane) {
-    currentDocument = null;
-  }
-}
-
-function clearCurrentDocument() {
-  disposeCompareView();
-  clearPaneDocument(activePane);
-  currentDocument = null;
-  externalConflict = null;
-  elements.externalNotice.hidden = true;
-  elements.editor.hidden = true;
-  elements.editor.style.display = "";
-  elements.previewShell.hidden = true;
-  if (!editorState.tabs.length && !editorState.settings.welcomeClosed) {
-    editorState.settings.welcomeActive = true;
-  }
-  elements.saveButton.disabled = true;
-  elements.compareButton.disabled = true;
-  elements.previewButton.disabled = true;
-  updateDirtyState();
-  updateFormatStatus();
-  renderBreadcrumbs();
-  updateWelcomeVisibility();
-}
-
-function clearAllDocuments() {
-  disposeCompareView();
-  for (let pane = 0; pane < paneDocuments.length; pane++) {
-    clearPaneDocument(pane);
-  }
-  currentDocument = null;
-  activePane = 0;
-  splitEnabled = false;
-  editorState.settings.editorSplit = false;
-  editorState.settings.secondaryPath = "";
-  editor = paneEditors[0];
-  elements.editor.hidden = true;
-  elements.splitEditorShell.hidden = true;
-  elements.editors.classList.remove("editor-pane-split");
-  elements.splitEditorButton.classList.remove("checked");
-  elements.previewShell.hidden = true;
-  elements.diffShell.hidden = true;
 }
 
 function encodeFilePath(value) {
   return value.split("/").map(encodeURIComponent).join("/");
 }
 
-function ensureEditor(pane = activePane) {
-  if (paneEditors[pane]) {
-    if (pane === activePane) {
-      editor = paneEditors[pane];
-    }
-    return paneEditors[pane];
+function ensureEditor(groupId) {
+  const containerId =
+    groupId === primaryGroup()?.id ? "editor" : "splitEditor";
+  const existing = groupRuntimes.get(groupId);
+  if (existing?.containerId === containerId) {
+    return existing;
   }
-  const container = pane === 0 ? elements.editor : elements.splitEditor;
+  if (existing) {
+    existing.editor.dispose();
+    groupRuntimes.delete(groupId);
+  }
+  const container = elements[containerId];
   const instance = monaco.editor.create(container, {
     model: null,
     theme: "vs-dark",
@@ -767,138 +695,348 @@ function ensureEditor(pane = activePane) {
     wordWrap: wordWrapEnabled ? "on" : "off",
     fontSize: editorFontSize,
   });
-  paneEditors[pane] = instance;
-  if (pane === activePane) {
-    editor = instance;
-  }
+  const runtime = {
+    containerId,
+    editor: instance,
+    input: "",
+    views: new Map(),
+  };
+  groupRuntimes.set(groupId, runtime);
   instance.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => void saveDocument());
   instance.onDidChangeModelContent(() => {
-    if (!paneDocuments[pane]) {
+    const documentValue = documentModels.get(runtime.input);
+    if (!documentValue) {
       return;
     }
-    if (activePane === pane) {
+    if (
+      editorGroups.activeGroupId === groupId &&
+      editorGroups.getGroup(groupId)?.active === runtime.input
+    ) {
       updateDirtyState();
     } else {
       renderTabs();
     }
-    if (activePane === pane && isMarkdown(paneDocuments[pane].path)) {
+    if (
+      editorGroups.activeGroupId === groupId &&
+      isMarkdown(documentValue.path) &&
+      !secondaryGroup()
+    ) {
       clearTimeout(previewTimer);
       previewTimer = setTimeout(() => void maybeRenderMarkdown(), 140);
     }
   });
   instance.onDidChangeCursorPosition(({ position }) => {
-    if (activePane === pane) {
+    if (editorGroups.activeGroupId === groupId) {
       cursorStatus = `行 ${position.lineNumber}，列 ${position.column}`;
       updateFormatStatus();
     }
   });
   instance.onDidScrollChange(() => {
-    if (activePane === pane && !syncingScroll && editorState.settings.scrollSync && previewShellVisible()) {
+    if (
+      editorGroups.activeGroupId === groupId &&
+      !syncingScroll &&
+      editorState.settings.scrollSync &&
+      previewShellVisible()
+    ) {
       syncEditorToPreview();
     }
   });
-  instance.onDidFocusEditorWidget(() => switchActivePane(pane));
-  return instance;
+  instance.onDidFocusEditorWidget(() => {
+    if (editorGroups.activeGroupId !== groupId) {
+      void activateGroup(groupId, false, false);
+    }
+  });
+  return runtime;
 }
 
-async function switchActivePane(pane) {
-  if (!paneEditors[pane] || (pane === 1 && !splitEnabled)) {
+function attachGroupModel(groupId) {
+  const group = editorGroups.getGroup(groupId);
+  if (!group) {
     return;
   }
-  activePane = pane;
-  editor = paneEditors[pane];
-  currentDocument = paneDocuments[pane];
-  elements.editor.classList.toggle("active-pane", pane === 0);
-  elements.splitEditor.classList.toggle("active-pane", pane === 1);
-  renderTabs();
-  if (currentDocument) {
-    editorState.settings.welcomeActive = false;
-    elements.welcome.hidden = true;
-    explorerController?.select(currentDocument.path);
-    cursorStatus = "";
-    updateDirtyState();
-    updateFormatStatus();
-    renderBreadcrumbs();
-    applyMarkdownLayout();
+  const runtime = ensureEditor(groupId);
+  if (
+    runtime.input &&
+    runtime.input !== WELCOME_INPUT &&
+    runtime.editor.getModel()
+  ) {
+    runtime.views.set(
+      runtime.input,
+      runtime.editor.saveViewState(),
+    );
+  }
+  const documentValue = documentModels.get(group.active);
+  runtime.input = group.active || "";
+  if (!documentValue) {
+    runtime.editor.setModel(null);
+    return;
+  }
+  runtime.editor.setModel(documentValue.model);
+  runtime.editor.updateOptions({ readOnly: false });
+  const viewState = runtime.views.get(group.active);
+  if (viewState) {
+    runtime.editor.restoreViewState(viewState);
   }
 }
 
-async function enableEditorSplit(secondaryPath = "", persist = true) {
-  if (splitEnabled || !currentDocument) {
+function disposeGroupRuntime(groupId) {
+  const runtime = groupRuntimes.get(groupId);
+  if (!runtime) {
+    return;
+  }
+  runtime.editor.setModel(null);
+  runtime.editor.dispose();
+  groupRuntimes.delete(groupId);
+}
+
+function disposeModelIfUnused(input) {
+  if (editorGroups.references(input) > 0) {
+    return;
+  }
+  const documentValue = documentModels.get(input);
+  if (!documentValue) {
+    return;
+  }
+  if (compareDocument?.path === input) {
+    disposeCompareView();
+  }
+  documentValue.model.dispose();
+  documentModels.delete(input);
+  if (externalConflict?.path === input) {
+    hideExternalNotice();
+  }
+}
+
+function syncActiveEditor() {
+  const group = editorGroups.activeGroup;
+  const runtime = ensureEditor(group.id);
+  currentDocument =
+    group.active && group.active !== WELCOME_INPUT
+      ? documentModels.get(group.active) || null
+      : null;
+  editor = runtime.editor;
+
+  const isPrimary = group.id === primaryGroup().id;
+  elements.editor.classList.toggle("active-pane", isPrimary);
+  elements.splitEditor.classList.toggle("active-pane", !isPrimary);
+  updateWelcomeVisibility();
+  const split = Boolean(secondaryGroup());
+  if (currentDocument) {
+    explorerController?.select(currentDocument.path);
+  }
+  elements.saveButton.disabled = !currentDocument;
+  elements.compareButton.disabled =
+    !currentDocument || !isPrimary || split;
+  elements.previewButton.disabled =
+    !currentDocument || !isMarkdown(currentDocument.path) || split;
+  cursorStatus = "";
+  hideExternalNotice();
+  updateDirtyState();
+  updateFormatStatus();
+  renderBreadcrumbs();
+  if (
+    currentDocument &&
+    isPrimary &&
+    !split &&
+    !compareDocument
+  ) {
+    applyMarkdownLayout();
+    void maybeRenderMarkdown();
+  }
+}
+
+function focusActiveEditor() {
+  const group = editorGroups.activeGroup;
+  if (
+    group.active &&
+    group.active !== WELCOME_INPUT &&
+    groupRuntimes.get(group.id)?.editor.getModel()
+  ) {
+    groupRuntimes.get(group.id).editor.focus();
+  }
+}
+
+async function activateGroup(groupId, persist = true, focus = true) {
+  if (!editorGroups.activateGroup(groupId)) {
     return;
   }
   if (compareDocument) {
     await exitCompare(false);
   }
-  const targetPath = secondaryPath || currentDocument.path;
-  splitEnabled = true;
-  elements.editors.classList.add("editor-pane-split");
-  elements.splitEditorShell.hidden = false;
-  elements.splitEditorButton.classList.add("checked");
-  elements.splitEditorButton.title = "关闭拆分编辑器";
-  ensureEditor(1);
-  await openDocument(targetPath, null, false, 1);
+  attachGroupModel(groupId);
+  syncActiveEditor();
+  renderTabs();
   if (persist) {
-    await persistEditorState({
-      settings: {
-        ...editorState.settings,
-        editorSplit: true,
-        secondaryPath: targetPath,
-      },
-    }).catch((error) => setStatus(errorMessage(error), true));
+    await persistEditorState().catch((error) =>
+      setStatus(errorMessage(error), true),
+    );
+  }
+  if (focus) {
+    focusActiveEditor();
   }
 }
 
-async function disableEditorSplit(persist = true) {
-  if (!splitEnabled) {
+async function splitEditorRight() {
+  if (secondaryGroup()) {
+    setStatus("当前界面上限为两个编辑器组");
     return;
   }
-  const secondary = paneDocuments[1];
-  if (
-    secondary &&
-    secondary.model.getAlternativeVersionId() !== secondary.savedVersion
-  ) {
-    const confirmed = await dialogs.confirm({
-      title: "关闭拆分编辑器",
-      message: `右侧“${secondary.path}”有未保存的更改，关闭后会丢失。`,
-      confirmLabel: "不保存并关闭",
-      danger: true,
-    });
-    if (!confirmed) {
-      return;
-    }
+  const source = editorGroups.activeGroup;
+  const copyInput = source.active === WELCOME_INPUT ? "" : source.active;
+  const created = editorGroups.split(source.id, copyInput);
+  if (!created) {
+    return;
   }
-  clearPaneDocument(1);
-  splitEnabled = false;
-  activePane = 0;
-  currentDocument = paneDocuments[0];
-  editor = paneEditors[0];
-  elements.editors.classList.remove("editor-pane-split");
-  elements.splitEditorShell.hidden = true;
-  elements.splitEditorButton.classList.remove("checked");
-  elements.splitEditorButton.title = "拆分编辑器";
-  applyMarkdownLayout();
-  updateDirtyState();
-  updateFormatStatus();
-  renderBreadcrumbs();
-  editor?.focus();
-  if (persist) {
-    await persistEditorState({
-      settings: {
-        ...editorState.settings,
-        editorSplit: false,
-        secondaryPath: "",
-      },
-    }).catch((error) => setStatus(errorMessage(error), true));
+  attachGroupModel(source.id);
+  attachGroupModel(created.id);
+  syncActiveEditor();
+  renderTabs();
+  try {
+    await persistEditorState();
+  } catch (error) {
+    setStatus(errorMessage(error), true);
   }
+  focusActiveEditor();
+}
+
+async function joinEditorGroups() {
+  const primary = primaryGroup();
+  const secondary = secondaryGroup();
+  if (!primary || !secondary) {
+    setStatus("当前没有可合并的编辑器组");
+    return;
+  }
+  editorGroups.join(secondary.id, primary.id);
+  disposeGroupRuntime(secondary.id);
+  attachGroupModel(primary.id);
+  syncActiveEditor();
+  renderTabs();
+  try {
+    await persistEditorState();
+  } catch (error) {
+    setStatus(errorMessage(error), true);
+  }
+  focusActiveEditor();
 }
 
 async function toggleEditorSplit() {
-  if (splitEnabled) {
-    await disableEditorSplit();
-  } else {
-    await enableEditorSplit();
+  if (secondaryGroup()) {
+    setStatus("当前界面上限为两个编辑器组");
+    return;
   }
+  await splitEditorRight();
+}
+
+async function restoreEditorGroups() {
+  renderTabs();
+  const inputs = new Set();
+  for (const group of editorGroups.groups) {
+    ensureEditor(group.id);
+    for (const input of group.tabs) {
+      if (input !== WELCOME_INPUT) {
+        inputs.add(input);
+      }
+    }
+  }
+  await Promise.all(
+    [...inputs].map(async (input) => {
+      try {
+        await loadDocument(input);
+      } catch (error) {
+        setStatus(errorMessage(error), true);
+      }
+    }),
+  );
+  for (const group of editorGroups.groups) {
+    attachGroupModel(group.id);
+  }
+  syncActiveEditor();
+  renderTabs();
+}
+
+function clearAllDocuments() {
+  disposeCompareView();
+  for (const groupId of groupRuntimes.keys()) {
+    disposeGroupRuntime(groupId);
+  }
+  for (const documentValue of documentModels.values()) {
+    documentValue.model.dispose();
+  }
+  documentModels.clear();
+  editorGroups = new EditorGroups([], "group-1", 2);
+  currentDocument = null;
+  editor = undefined;
+  externalConflict = null;
+  elements.externalNotice.hidden = true;
+  elements.editor.hidden = true;
+  elements.splitEditorShell.hidden = true;
+  elements.previewShell.hidden = true;
+  elements.diffShell.hidden = true;
+  elements.welcome.hidden = true;
+}
+
+function replaceEditorGroupsFromState(value) {
+  editorState = normalizeEditorState(value);
+  editorGroups = new EditorGroups(
+    editorState.groups,
+    editorState.activeGroup,
+    2,
+  );
+}
+
+async function reconcileEditorSnapshot(
+  value,
+  { remove = (_path) => false, rename = null } = {},
+) {
+  editorState = normalizeEditorState(value);
+  if (rename) {
+    const moved = new Map();
+    for (const documentValue of documentModels.values()) {
+      const nextPath = rename(documentValue.path);
+      documentValue.path = nextPath;
+      moved.set(nextPath, documentValue);
+    }
+    documentModels.clear();
+    for (const [path, documentValue] of moved) {
+      documentModels.set(path, documentValue);
+    }
+  }
+  for (const [path, documentValue] of [...documentModels]) {
+    if (remove(path)) {
+      if (compareDocument?.path === path) {
+        disposeCompareView();
+      }
+      documentValue.model.dispose();
+      documentModels.delete(path);
+    }
+  }
+  editorGroups.replace(editorState.groups, editorState.activeGroup);
+  for (const groupId of [...groupRuntimes.keys()]) {
+    if (!editorGroups.getGroup(groupId)) {
+      disposeGroupRuntime(groupId);
+    }
+  }
+  const inputs = new Set(
+    editorGroups.groups.flatMap((group) =>
+      group.tabs.filter((input) => input !== WELCOME_INPUT),
+    ),
+  );
+  await Promise.all(
+    [...inputs].map(async (input) => {
+      if (!documentModels.has(input)) {
+        try {
+          await loadDocument(input);
+        } catch (error) {
+          setStatus(errorMessage(error), true);
+        }
+      }
+    }),
+  );
+  for (const group of editorGroups.groups) {
+    attachGroupModel(group.id);
+  }
+  syncActiveEditor();
+  renderTabs();
 }
 
 function ensureDiffEditor() {
@@ -944,7 +1082,7 @@ async function enterCompare(filePath, persist = true) {
     elements.editor.hidden = true;
     elements.previewShell.hidden = true;
     elements.diffShell.hidden = false;
-    elements.splitEditorShell.hidden = true;
+    elements.splitEditorShell.hidden = !secondaryGroup();
     elements.compareLabel.textContent = `${documentValue.path} ↔ ${currentDocument.path}`;
     elements.compareButton.title = "退出比较";
     elements.previewButton.disabled = true;
@@ -970,7 +1108,10 @@ function disposeCompareView() {
   elements.diffShell.hidden = true;
   elements.compareButton.title = "比较文件";
   if (currentDocument) {
-    elements.previewButton.disabled = !isMarkdown(currentDocument.path);
+    elements.previewButton.disabled =
+      !isMarkdown(currentDocument.path) ||
+      Boolean(secondaryGroup()) ||
+      editorGroups.activeGroupId !== primaryGroup().id;
   }
 }
 
@@ -1081,7 +1222,12 @@ function isMarkdown(filePath) {
 }
 
 function renderBreadcrumbs() {
-  elements.breadcrumbs.replaceChildren();
+  renderGroupBreadcrumbs(primaryGroup(), elements.breadcrumbs);
+  renderGroupBreadcrumbs(secondaryGroup(), elements.splitBreadcrumbs);
+}
+
+function renderGroupBreadcrumbs(group, target) {
+  target.replaceChildren();
   const addItem = (text, icon = "") => {
     const item = document.createElement("span");
     item.className = "breadcrumb-item";
@@ -1093,17 +1239,28 @@ function renderBreadcrumbs() {
     const label = document.createElement("span");
     label.textContent = text;
     item.append(label);
-    elements.breadcrumbs.append(item);
+    target.append(item);
   };
+  if (!group) {
+    return;
+  }
   addItem(session?.name || "工作区", "codicon-folder-opened");
-  if (!currentDocument) {
+  const documentValue = documentModels.get(group.active);
+  if (group.active === WELCOME_INPUT) {
+    const hint = document.createElement("span");
+    hint.className = "breadcrumb-hint";
+    hint.textContent = "欢迎";
+    target.append(hint);
+    return;
+  }
+  if (!documentValue) {
     const hint = document.createElement("span");
     hint.className = "breadcrumb-hint";
     hint.textContent = "暂无打开的编辑器";
-    elements.breadcrumbs.append(hint);
+    target.append(hint);
     return;
   }
-  const parts = currentDocument.path.split("/");
+  const parts = documentValue.path.split("/");
   for (let index = 0; index < parts.length; index++) {
     addItem(parts[index], index === parts.length - 1 ? "codicon-symbol-file" : "codicon-folder");
   }
@@ -1120,12 +1277,16 @@ function applyMarkdownLayout() {
   if (compareDocument) {
     return;
   }
-  if (splitEnabled) {
+  if (
+    secondaryGroup() ||
+    editorGroups.activeGroupId !== primaryGroup().id
+  ) {
     elements.editors.classList.remove("split");
-    elements.editor.hidden = false;
+    const primary = primaryGroup();
+    elements.editor.hidden =
+      !primary?.active || primary.active === WELCOME_INPUT;
     elements.editor.style.display = "";
     elements.previewShell.hidden = true;
-    elements.splitEditorShell.hidden = false;
     elements.previewButton.disabled = true;
     return;
   }
@@ -1147,7 +1308,12 @@ function applyMarkdownLayout() {
 }
 
 async function cyclePreviewLayout() {
-  if (!currentDocument || !isMarkdown(currentDocument.path)) {
+  if (
+    !currentDocument ||
+    !isMarkdown(currentDocument.path) ||
+    secondaryGroup() ||
+    editorGroups.activeGroupId !== primaryGroup().id
+  ) {
     return;
   }
   const order = ["editor", "split", "preview"];
@@ -1303,19 +1469,11 @@ async function deleteSelection() {
   }
   try {
     const result = await request(`/api/files?path=${encodeURIComponent(target)}`, { method: "DELETE" });
-    editorState = result.editor;
-    if (currentDocument && (currentDocument.path === target || currentDocument.path.startsWith(`${target}/`))) {
-      clearCurrentDocument();
-    } else if (compareDocument && (compareDocument.path === target || compareDocument.path.startsWith(`${target}/`))) {
-      disposeCompareView();
-      applyMarkdownLayout();
-    }
     explorerController.removePath(target);
-    renderTabs();
+    await reconcileEditorSnapshot(result.editor, {
+      remove: (path) => path === target || path.startsWith(`${target}/`),
+    });
     await loadWorkspaceTree();
-    if (editorState.active) {
-      await openDocument(editorState.active, null, false);
-    }
     setStatus(`已删除 ${target}`);
   } catch (error) {
     setStatus(errorMessage(error), true);
@@ -1339,13 +1497,11 @@ async function movePath(from, to, overwrite = false) {
       method: "POST",
       body: JSON.stringify({ from, to, overwrite }),
     });
-    editorState = result.editor;
     const comparedBeforeMove = compareDocument?.path;
-    if (currentDocument) {
-      currentDocument.path = explorerController.mapMovedPath(currentDocument.path, from, to);
-    }
     explorerController.applyPathMove(from, to);
-    renderTabs();
+    await reconcileEditorSnapshot(result.editor, {
+      rename: (path) => explorerController.mapMovedPath(path, from, to),
+    });
     await loadWorkspaceTree();
     if (comparedBeforeMove) {
       const movedCompare = explorerController.mapMovedPath(comparedBeforeMove, from, to);
@@ -1587,20 +1743,21 @@ function changeEditorFontSize(delta) {
 }
 
 async function closeActiveEditor() {
-  if (editorState.settings.welcomeActive && !editorState.settings.welcomeClosed) {
-    await closeWelcomeTab();
-  } else if (currentDocument) {
-    await closeTab(currentDocument.path);
+  const group = editorGroups.activeGroup;
+  if (group.active) {
+    await closeTab(group.id, group.active);
   }
 }
 
 function cycleEditorTab(direction) {
-  if (editorState.tabs.length < 2) {
+  const group = editorGroups.activeGroup;
+  if (group.tabs.length < 2) {
     return;
   }
-  const current = Math.max(editorState.tabs.indexOf(currentDocument?.path || editorState.active), 0);
-  const next = (current + direction + editorState.tabs.length) % editorState.tabs.length;
-  void openDocument(editorState.tabs[next]);
+  const current = Math.max(group.tabs.indexOf(group.active), 0);
+  const next =
+    group.tabs[(current + direction + group.tabs.length) % group.tabs.length];
+  void activateInput(group.id, next);
 }
 
 function triggerEditorAction(actionId) {
@@ -1616,32 +1773,21 @@ function showCommandPalette() {
 }
 
 async function showWelcomePage() {
-  if (dirty()) {
-    const confirmed = await dialogs.confirm({
-      title: "打开欢迎页",
-      message: `“${currentDocument.path}”有未保存的更改，仍要离开编辑器吗？`,
-      confirmLabel: "打开欢迎页",
-      danger: true,
-    });
-    if (!confirmed) {
-      return;
-    }
+  const existing = editorGroups.groups.find((group) =>
+    group.tabs.includes(WELCOME_INPUT),
+  );
+  if (existing) {
+    await activateInput(existing.id, WELCOME_INPUT);
+    return;
   }
-  clearAllDocuments();
-  editorState.settings.welcomeClosed = false;
-  editorState.settings.welcomeActive = true;
-  elements.welcome.hidden = false;
-  await persistEditorState({
-    settings: {
-      ...editorState.settings,
-      welcomeClosed: false,
-      welcomeActive: true,
-      editorSplit: false,
-      secondaryPath: "",
-    },
-  }).catch((error) => setStatus(errorMessage(error), true));
+  const group = editorGroups.activeGroup;
+  editorGroups.open(group.id, WELCOME_INPUT);
+  attachGroupModel(group.id);
+  syncActiveEditor();
   renderTabs();
-  updateWelcomeVisibility();
+  await persistEditorState().catch((error) =>
+    setStatus(errorMessage(error), true),
+  );
 }
 
 async function openLocalWorkspaceEntry(kind) {
@@ -1682,9 +1828,7 @@ async function openLocalWorkspaceEntry(kind) {
     terminalController.disposeAll();
     session.workspace = result.workspace;
     session.name = result.name;
-    editorState = normalizeEditorState(result.editor);
-    editorState.settings.editorSplit = false;
-    editorState.settings.secondaryPath = "";
+    replaceEditorGroupsFromState(result.editor);
     explorerController.clear();
     elements.workspaceName.textContent = `${session.name} — Sonnet`;
     elements.workspaceCaption.textContent = session.name;
@@ -1695,10 +1839,10 @@ async function openLocalWorkspaceEntry(kind) {
     compareLayout.value = editorState.settings.compareLayout || "split";
     applyTerminalHeight();
     renderRecentWorkspaces();
-    renderTabs();
     await loadWorkspaceTree();
-    const target = result.openedFile || editorState.active;
-    if (target) {
+    await restoreEditorGroups();
+    const target = result.openedFile;
+    if (target && editorGroups.activeGroup.active !== target) {
       await openDocument(target, null, false);
     }
     setStatus(result.openedFile ? `已打开文件 ${result.openedFile}` : `已打开文件夹 ${result.workspace}`);
@@ -1725,6 +1869,8 @@ async function executeCommand(commandId) {
     toggleWordWrap,
     terminalController,
     showWelcomePage,
+    splitEditorRight,
+    joinEditorGroups,
   });
 }
 function bindEvents() {

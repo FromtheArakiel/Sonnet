@@ -93,7 +93,7 @@ export class ExplorerController {
       this.selectedPath = entry.path;
       this.updateSelection();
       if (!entry.isDir) {
-        await this.onOpenFile(entry.path, row);
+        await this.onOpenFile(entry.path);
         return;
       }
       const pane = this.directoryPanes.get(row);

@@ -1,3 +1,33 @@
+const SIDEBAR_MIN_WIDTH = 170;
+const SIDEBAR_MAX_WIDTH = 800;
+const SIDEBAR_DEFAULT_WIDTH = 300;
+const SIDEBAR_SNAP_THRESHOLD = Math.floor(SIDEBAR_MIN_WIDTH / 2);
+
+function clampSidebarWidth(width) {
+  return Math.max(
+    SIDEBAR_MIN_WIDTH,
+    Math.min(SIDEBAR_MAX_WIDTH, Math.round(width)),
+  );
+}
+
+export function resolveSidebarDrag(start, delta) {
+  if (!start.visible) {
+    if (delta < SIDEBAR_SNAP_THRESHOLD) {
+      return { visible: false, width: start.savedWidth };
+    }
+    return {
+      visible: true,
+      width: clampSidebarWidth(Math.max(SIDEBAR_MIN_WIDTH, delta)),
+    };
+  }
+
+  const rawWidth = start.width + delta;
+  if (rawWidth < SIDEBAR_SNAP_THRESHOLD) {
+    return { visible: false, width: start.savedWidth };
+  }
+  return { visible: true, width: clampSidebarWidth(rawWidth) };
+}
+
 export class WorkbenchLayout {
   constructor({
     app,
@@ -30,14 +60,19 @@ export class WorkbenchLayout {
   }
 
   applySidebarWidth() {
-    const width = Math.max(160, Math.min(800, Number(this.getSettings().sidebarWidth) || 300));
+    const width = clampSidebarWidth(
+      Number(this.getSettings().sidebarWidth) || SIDEBAR_DEFAULT_WIDTH,
+    );
     this.app.style.setProperty("--sidebar-width", `${width}px`);
   }
 
   setSidebarWidth(width, persist = true) {
-    const bounded = Math.max(160, Math.min(800, Math.round(width)));
+    const bounded = clampSidebarWidth(width);
     this.app.style.setProperty("--sidebar-width", `${bounded}px`);
-    this.updateSettings({ sidebarWidth: bounded }, persist);
+    if (persist) {
+      this.updateSettings({ sidebarWidth: bounded }, true);
+    }
+    return bounded;
   }
 
   applyPanelHeight() {
@@ -46,8 +81,13 @@ export class WorkbenchLayout {
   }
 
   toggleSidebar() {
-    this.sidebarVisible = !this.sidebarVisible;
-    this.app.classList.toggle("sidebar-hidden", !this.sidebarVisible);
+    this.setSidebarVisible(!this.sidebarVisible);
+  }
+
+  setSidebarVisible(visible) {
+    this.sidebarVisible = visible;
+    this.app.classList.toggle("sidebar-hidden", !visible);
+    this.sidebarResizer.style.pointerEvents = visible ? "" : "auto";
   }
 
   isSidebarVisible() {
@@ -115,14 +155,17 @@ export class WorkbenchLayout {
 
   bindSashes() {
     this.sidebarResizer.addEventListener("pointerdown", (event) => {
-      if (!this.sidebarVisible) {
-        return;
-      }
       event.preventDefault();
       this.draggingSidebar = true;
+      const savedWidth = clampSidebarWidth(
+        Number(this.getSettings().sidebarWidth) || SIDEBAR_DEFAULT_WIDTH,
+      );
       this.resizeStart = {
         x: event.clientX,
-        width: Math.round(this.sidebar.getBoundingClientRect().width),
+        width: this.sidebarVisible ? savedWidth : 0,
+        savedWidth,
+        visible: this.sidebarVisible,
+        currentWidth: savedWidth,
       };
       this.sidebarResizer.setPointerCapture(event.pointerId);
       this.app.classList.add("resizing-sidebar");
@@ -131,20 +174,48 @@ export class WorkbenchLayout {
       if (!this.draggingSidebar || !this.resizeStart) {
         return;
       }
-      this.setSidebarWidth(this.resizeStart.width + event.clientX - this.resizeStart.x, false);
+      const delta = event.clientX - this.resizeStart.x;
+      const wasVisible = this.resizeStart.visible;
+      const resolution = resolveSidebarDrag(this.resizeStart, delta);
+      this.resizeStart.visible = resolution.visible;
+      if (!resolution.visible) {
+        if (wasVisible) {
+          this.setSidebarVisible(false);
+          this.applySidebarWidth();
+        }
+        return;
+      }
+      if (!wasVisible) {
+        this.setSidebarVisible(true);
+      }
+      this.resizeStart.currentWidth = this.setSidebarWidth(
+        resolution.width,
+        false,
+      );
     });
     const finishSidebar = () => {
       if (!this.draggingSidebar) {
         return;
       }
+      const currentWidth = this.resizeStart?.currentWidth;
       this.draggingSidebar = false;
       this.resizeStart = null;
       this.app.classList.remove("resizing-sidebar");
-      this.setSidebarWidth(this.getSettings().sidebarWidth, true);
+      if (this.sidebarVisible) {
+        this.setSidebarWidth(
+          currentWidth ?? this.getSettings().sidebarWidth,
+          true,
+        );
+      } else {
+        this.applySidebarWidth();
+      }
     };
     this.sidebarResizer.addEventListener("pointerup", finishSidebar);
     this.sidebarResizer.addEventListener("pointercancel", finishSidebar);
-    this.sidebarResizer.addEventListener("dblclick", () => this.setSidebarWidth(300));
+    this.sidebarResizer.addEventListener("dblclick", () => {
+      this.setSidebarVisible(true);
+      this.setSidebarWidth(SIDEBAR_DEFAULT_WIDTH);
+    });
 
     this.panelResizer.addEventListener("pointerdown", (event) => {
       if (this.panelMaximized) {

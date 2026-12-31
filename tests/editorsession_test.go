@@ -70,3 +70,77 @@ func TestSessionPersistsTabsHistoryAndRename(t *testing.T) {
 		t.Fatalf("workspace was not added to recent list: %#v", restored.Recent)
 	}
 }
+
+func TestSessionPersistsIndependentEditorGroups(t *testing.T) {
+	stateDir := t.TempDir()
+	workspace := t.TempDir()
+	store, err := editorsessionpkg.Open(stateDir, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	snapshot, err := store.Update(editorsessionpkg.Update{
+		Groups: []editorsessionpkg.EditorGroup{
+			{
+				ID:     "group-1",
+				Tabs:   []string{"README.md", "docs/guide.md"},
+				Active: "docs/guide.md",
+				MRU:    []string{"docs/guide.md", "README.md"},
+			},
+			{
+				ID:     "group-2",
+				Tabs:   []string{"go.mod", "go.sum"},
+				Active: "go.sum",
+				MRU:    []string{"go.sum", "go.mod"},
+			},
+		},
+		ActiveGroup: "group-2",
+		Settings: editorsessionpkg.Settings{
+			MarkdownLayout: "editor",
+			ScrollSync:     true,
+			CompareLayout:  "split",
+			TerminalHeight: 245,
+			SidebarWidth:   300,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.ActiveGroup != "group-2" || len(snapshot.Groups) != 2 {
+		t.Fatalf("unexpected group snapshot: %#v", snapshot)
+	}
+	if !reflect.DeepEqual(snapshot.Tabs, []string{"go.mod", "go.sum"}) ||
+		snapshot.Active != "go.sum" {
+		t.Fatalf("legacy fields were not synchronized from the active group: %#v", snapshot)
+	}
+
+	snapshot, err = store.Rename("docs", "reference")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(
+		snapshot.Groups[0].Tabs,
+		[]string{"README.md", "reference/guide.md"},
+	) {
+		t.Fatalf("rename did not update every group: %#v", snapshot.Groups)
+	}
+
+	reopened, err := editorsessionpkg.Open(stateDir, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := reopened.Snapshot()
+	if restored.ActiveGroup != "group-2" ||
+		!reflect.DeepEqual(restored.Groups, snapshot.Groups) {
+		t.Fatalf("groups were not restored: %#v", restored)
+	}
+
+	snapshot, err = reopened.RemovePrefix("go.mod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(snapshot.Groups[1].Tabs, []string{"go.sum"}) ||
+		snapshot.Groups[1].Active != "go.sum" {
+		t.Fatalf("delete did not normalize the affected group: %#v", snapshot.Groups[1])
+	}
+}

@@ -196,7 +196,16 @@
   text-transform: none;
 }
 
+.sidebar-heading > span {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .sidebar-tools {
+  flex: 0 0 auto;
   gap: 1px;
 }
 
@@ -234,6 +243,13 @@
   font-weight: 700;
   text-align: left;
   text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.section-title > span:not(.codicon) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .section-title > .codicon:first-child {
